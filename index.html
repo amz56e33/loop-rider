@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' file:; style-src 'self' 'unsafe-inline'">
+  <title>Loop Rider</title>
+  <meta name="description" content="Tap to hop, keep the wire inside the loop.">
+  <meta name="theme-color" content="#E6EBE0">
+  <!-- Installable web app: "Add to Home Screen" on iPhone, "Install app" on Android/desktop Chrome. -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Loop Rider">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #E6EBE0; }
+    canvas { display: block; touch-action: none; user-select: none; -webkit-user-select: none;
+             -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+    /* Read by game.js to keep buttons clear of the notch / Dynamic Island. */
+    #safe { position: fixed; visibility: hidden; pointer-events: none;
+            top: env(safe-area-inset-top); right: env(safe-area-inset-right); }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="safe"></div>
+  <script src="sounds.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
