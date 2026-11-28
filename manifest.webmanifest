@@ -1,13 +1,13 @@
 {
   "name": "Loop Rider",
   "short_name": "Loop Rider",
-  "description": "Tap to hop, keep the wire inside the loop.",
+  "description": "Tap to hop, keep the rope inside the loop. Three worlds: Classic, Valley and Space.",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",
   "orientation": "portrait",
-  "background_color": "#E6EBE0",
-  "theme_color": "#E6EBE0",
+  "background_color": "#0B0718",
+  "theme_color": "#0B0718",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

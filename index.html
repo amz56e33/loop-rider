@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' file:; style-src 'self' 'unsafe-inline'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob: data:">
   <title>Loop Rider</title>
-  <meta name="description" content="Tap to hop, keep the wire inside the loop.">
-  <meta name="theme-color" content="#E6EBE0">
+  <meta name="description" content="Tap to hop, keep the rope inside the loop. Three worlds: Classic, Valley and Space.">
+  <meta name="theme-color" content="#0B0718">
   <!-- Installable web app: "Add to Home Screen" on iPhone, "Install app" on Android/desktop Chrome. -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -16,18 +16,25 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
   <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #E6EBE0; }
-    canvas { display: block; touch-action: none; user-select: none; -webkit-user-select: none;
-             -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
-    /* Read by game.js to keep buttons clear of the notch / Dynamic Island. */
-    #safe { position: fixed; visibility: hidden; pointer-events: none;
-            top: env(safe-area-inset-top); right: env(safe-area-inset-right); }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0B0718; overscroll-behavior: none; }
+    canvas { display: block; position: fixed; left: 0; top: 0; touch-action: none; user-select: none;
+             -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+    /* Read by main.js to keep the corner buttons clear of the notch / Dynamic Island. */
+    #safe { position: fixed; visibility: hidden; pointer-events: none; left: 0; top: 0; width: 0; height: 0;
+            padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   </style>
 </head>
 <body>
   <canvas id="game"></canvas>
   <div id="safe"></div>
-  <script src="sounds.js"></script>
+  <script src="droid.js"></script>
+  <script src="shared.js"></script>
+  <script src="audio.js"></script>
+  <script src="valley.js"></script>
+  <script src="space.js"></script>
+  <script src="classic.js"></script>
   <script src="game.js"></script>
+  <script src="menu.js"></script>
+  <script src="main.js"></script>
 </body>
 </html>

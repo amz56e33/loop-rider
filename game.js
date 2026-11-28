@@ -1,535 +1,1055 @@
-'use strict';
-/*
- * Loop Rider (desktop): tap/click/Space to make the hoop hop, keep the wire threaded through it.
- * Port of the Android GameView. All game state is in "units": 1 unit = U pixels, where
- * U = min(screen width, 0.7 * screen height). That keeps the game identical on phones,
- * laptops, ultrawide monitors and 4K screens; wider screens simply show more of the wire.
- */
+// Loop Rider versions 2 and 3 (a port of GameView.java): tap to make the ring hop, keep the rope
+// threaded through it.
+//
+//  - Version 2, "Valley": mountains with day, night, snow and rain; a ring of light with a golden
+//    halo on a braided rope; every tap plays the next note of a piano Prelude. Snow slowly settles
+//    on the ring and the rope and some of it falls off the ring on every hop; in the rain the rope
+//    gets wet and every hop shakes a few drops off the ring.
+//  - Version 3, "Space": deep space with shooting stars; a crisp gold ring with a little glow on a
+//    pale starlight rope; the space song plays while you tap, with a jump sound.
+//
+// The app shell drives it: resize(W, H), touch(type, x, y), frame(dt, c), resume/pause/release.
 (() => {
-  const BACKGROUND = '#E6EBE0';
-  const HOOP = '#ED6A5A';
-  const HOOP_WALL = '#C9513F';
-  const INK = '#2B2D42';
-  const INK_SOFT = '#8D93AB';
-  const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+  'use strict';
 
-  const READY = 0, PLAYING = 1, DEAD = 2, INTRO = 3;
-  const INTRO_TIME = 4.2;
+  const READY = 0, PLAYING = 1, DEAD = 2;
 
-  // Game tuning, matching the Android version (portrait phone: width 1, height 2.22 units).
-  const RX = 0.145, RY = 0.218, THICK = 0.051;  // hoop outer half-size and rim thickness
-  const GRAVITY = 3.111, JUMP_V = -0.6222;      // units/s^2, units/s
-  const SEG = 0.2, WIRE_W = 0.026;
+  const SHARD = 0xFFF6D58F;
+  const INK = 0xFF2B2D42;
 
-  const canvas = document.getElementById('game');
-  const ctx = canvas.getContext('2d');
-  const HAS_LETTER_SPACING = 'letterSpacing' in ctx;
+  /** Version 2's braided rope: tan rope, darker twist, light top edge; darker when wet. */
+  const ROPE_V2 = 0xFF8C6B4B, ROPE_DARK = 0xFF5C442F, ROPE_LIGHT = 0xFFC9A47A;
+  const ROPE_WET = 0xFF5A4230, ROPE_WET_DARK = 0xFF37271A;
+  /** Version 3's clean, pale starlight rope. */
+  const ROPE_V3 = 0xFFE6F2FF;
 
-  let W = 0, H = 0, U = 1, dpr = 1;   // CSS pixels and scale
-  let w = 1, h = 1;                   // screen size in units
-  let safeTop = 0, safeRight = 0;     // notch / Dynamic Island insets, in units
+  /** Kinds of the bits shaken off the ring. */
+  const POWDER = 0, CLUMP = 1, DROP = 2;
 
-  let state = INTRO, time = 0, stateTime = 0;
-  let hoopX = 0.32, hoopY = 0.5, hoopVy = 0;
-  let camX = 0, speed = 0.42, flatLeft = 7;
-  let score = 0, best = 0, newBest = false, bestChimed = false, introChimed = false;
-  let shake = 0, flash = 0, scorePop = 0;
-  let wire = [];     // {x, y, scored}
-  let shards = [];   // {x, y, vx, vy, life, angle, spin, size}
-  let hearts = [];   // {x, y, speed, size, phase}
-  let pendingTap = null;
+  const PULSE_TIME = 0.7;
 
-  try { best = parseInt(localStorage.getItem('best') || '0', 10) || 0; } catch (e) { /* ignore */ }
+  // ---------------------------------------------------------------- Path.set / Path.op (local)
+  // droid.js has no path booleans, so a combined path is kept as a base shape plus the shapes it is
+  // intersected with or cut by, and drawn with clips: the same pixels as Android's Path.op.
 
-  // ------------------------------------------------------------------ setup
+  const PathOp = { DIFFERENCE: 'difference', INTERSECT: 'intersect' };
 
-  function resize() {
-    dpr = window.devicePixelRatio || 1;
-    W = window.innerWidth;
-    H = window.innerHeight;
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
-    canvas.style.width = W + 'px';
-    canvas.style.height = H + 'px';
-    U = Math.min(W, H * 0.7);
-    w = W / U;
-    h = H / U;
-    hoopX = 0.32 * Math.min(w, 2.2);
-    const safe = document.getElementById('safe');
-    if (safe) {
-      const r = safe.getBoundingClientRect();
-      safeTop = r.top / U;
-      safeRight = (W - r.right) / U;
-    }
-    if (state !== PLAYING) {
-      // Re-lay the wire for the new screen size (only when not mid-run).
-      if (state === READY || state === DEAD) reset();
-      else layWire();
-    }
+  class OpPath {
+    constructor() { this.base = null; this.ops = []; }
+    set(src) { this.base = src; this.ops.length = 0; }
+    op(path, mode) { this.ops.push([path, mode]); }
   }
 
-  function layWire() {
-    camX = 0;
-    flatLeft = 7;
-    wire = [{ x: -SEG * 2, y: h * 0.5, scored: true }, { x: -SEG, y: h * 0.5, scored: true }];
-    extendWire();
-  }
-
-  function reset() {
-    state = READY;
-    stateTime = 0;
-    score = 0;
-    newBest = false;
-    bestChimed = false;
-    hoopY = h * 0.5;
-    hoopVy = 0;
-    speed = 0.42;
-    shards = [];
-    shake = 0;
-    scorePop = 0;
-    layWire();
-  }
-
-  function startIntro() {
-    state = INTRO;
-    stateTime = 0;
-    hearts = [];
-    for (let i = 0; i < 18; i++) {
-      hearts.push({
-        x: Math.random() * w, y: Math.random() * h,
-        speed: 0.07 + Math.random() * 0.11, size: 0.015 + Math.random() * 0.025,
-        phase: Math.random() * 6.28,
-      });
-    }
-  }
-
-  function setState(s) { state = s; stateTime = 0; }
-
-  // ------------------------------------------------------------------ wire
-
-  function extendWire() {
-    while (wire[wire.length - 1].x < camX + w + SEG * 3) {
-      const last = wire[wire.length - 1];
-      let y;
-      if (flatLeft > 0) {
-        flatLeft--;
-        y = h * 0.5;
+  /** c.drawPath(op, paint) for an OpPath: base ∩ (INTERSECT shapes) − (DIFFERENCE shapes). */
+  function drawOpPath(c, op, paint) {
+    const w = c.getWidth(), h = c.getHeight();
+    c.save();
+    for (const [path, mode] of op.ops) {
+      if (mode === PathOp.INTERSECT) {
+        c.clipPath(path);
       } else {
-        const d = Math.min(score, 60) / 60;
-        const amp = 0.1 + 0.1556 * d;
-        y = last.y + (Math.random() * 2 - 1) * amp;
-        y = Math.max(h * 0.22, Math.min(h * 0.78, y));
-      }
-      const x = last.x + SEG;
-      wire.push({ x, y, scored: x <= hoopX });
-    }
-    while (wire.length > 4 && wire[2].x < camX - SEG) wire.shift();
-  }
-
-  /** Wire height at world x: Catmull-Rom curve through the control points. */
-  function wireY(wx) {
-    const n = wire.length;
-    for (let i = 0; i < n - 1; i++) {
-      const p1 = wire[i], p2 = wire[i + 1];
-      if (wx >= p1.x && wx <= p2.x) {
-        const y0 = wire[Math.max(0, i - 1)].y, y3 = wire[Math.min(n - 1, i + 2)].y;
-        const y1 = p1.y, y2 = p2.y;
-        const t = (wx - p1.x) / (p2.x - p1.x), t2 = t * t, t3 = t2 * t;
-        return 0.5 * ((2 * y1) + (-y0 + y2) * t + (2 * y0 - 5 * y1 + 4 * y2 - y3) * t2
-          + (-y0 + 3 * y1 - 3 * y2 + y3) * t3);
+        const out = new Path(); // everything except the path
+        out.addRect(-w, -h, 2 * w, 2 * h, Path.Direction.CW);
+        out.addPath(path);
+        out.setFillType(Path.FillType.EVEN_ODD);
+        c.clipPath(out);
       }
     }
-    return wire[n - 1].y;
+    c.drawPath(op.base, paint);
+    c.restore();
   }
 
-  // ------------------------------------------------------------------ input
-
-  function tap(clientX, clientY) {
-    Sounds.unlock();
-    pendingTap = { x: clientX / U, y: clientY / U };
+  function lumps(v) {
+    return 0.5 + 0.3 * Math.sin(v) + 0.2 * Math.sin(2.3 * v + 1.7);
   }
 
-  canvas.addEventListener('pointerdown', (e) => { e.preventDefault(); tap(e.clientX, e.clientY); });
-  window.addEventListener('keydown', (e) => {
-    if (e.repeat) return;
-    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'Enter' || e.code === 'KeyW') {
-      e.preventDefault();
-      tap(-1000, -1000); // off-screen: never hits the mute button
-    } else if (e.code === 'KeyM') {
-      toggleMute();
-    } else if (e.code === 'KeyF' && !window.loopRiderDesktop) {
-      // Browser fallback for full screen (the desktop app handles F11 / Esc itself).
-      if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen();
+  class GameView {
+    constructor(world, onExit) {
+      this.world = world;
+      this.space = world === Worlds.SPACE;
+      this.onExit = onExit;
+      this.exiting = false;
+
+      this.running = false;
+      this.pendingTap = false;
+      this.tapX = 0;
+      this.tapY = 0;
+      this.surfaceReady = false;
+
+      this.W = 0;
+      this.H = 0;
+      this.initialized = false;
+
+      // Game state
+      this.state = READY;
+      this.time = 0;
+      this.stateTime = 0;
+      this.hoopX = 0; this.hoopY = 0; this.hoopVy = 0;
+      this.rx = 0; this.ry = 0; this.thick = 0; // outer half-width, outer half-height, rim thickness
+      this.gravity = 0; this.jumpV = 0;
+      this.camX = 0; this.speed = 0; this.seg = 0;
+      this.flatLeft = 0;
+      /** Route shape: gentle regular waves whose middle drifts slowly. */
+      this.wavePhase = 0; this.waveCenter = 0;
+      this.score = 0; this.best = 0;
+      this.newBest = false; this.bestChimed = false;
+      this.shake = 0; this.flash = 0; this.scorePop = 0;
+
+      /** Wire control points in world space: [x, y, scored(0/1)]. */
+      this.wire = [];
+      /** Shards: [x, y, vx, vy, life, angle, spin, size]. */
+      this.shards = [];
+      /** Version 2: snow and water shaken off the ring: [x, y, vx, vy, life, max life, radius, kind]. */
+      this.bits = [];
+      /** When the ring last hopped, so the snow on it can dip and settle back. */
+      this.shakeTime = -10;
+      /** Soft gold pulses from the ring on the song's notes: [age, strength]. */
+      this.pulses = [];
+      this.seenNoteHits = 0;
+
+      this.rnd = new JRandom();
+
+      // Drawing
+      this.fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+      this.wirePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+      this.textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+      this.thin = Typeface.create('sans-serif-light', Typeface.NORMAL);
+      this.medium = Typeface.create('sans-serif-medium', Typeface.NORMAL);
+      this.wirePath = new Path();
+      this.outer = new Path(); this.inner = new Path(); this.hole = new Path();
+      this.body = new OpPath(); this.wall = new OpPath();
+      this.oval = new RectF();
+      this.snowPath = new Path(); this.edgePath = new Path();
+      this.edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+      this.ropeXs = new Float32Array(80); this.ropeYs = new Float32Array(80);
+      this.capX = new Float32Array(2 * 29); this.capY = new Float32Array(2 * 29);
+
+      this.haloShader = null;
+      this.glowShader = null;
+      this.pulsePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+      this.pulsePaint.setStyle(Paint.Style.STROKE);
+      this.ringShader = null;
+      this.ringShaderX = -1; this.ringShaderRx = -1;
+      this.ringLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+      this.best = Worlds.best(world);
+      const muted = Prefs.getBoolean('muted', false);
+      /*
+       * The ring. Version 2: a ring of light, bright cream-gold with a faint dark outline so it
+       * stays crisp on any sky. Version 3: richer gold with a deeper gold edge for deep space.
+       */
+      if (this.space) {
+        this.scenery = new SpaceScenery();
+        this.sounds = new SpaceSounds(muted);
+        this.ringLeft = 0xFFF6C96A; this.ringMid = 0xFFFDF2DA; this.ringRight = 0xFFE9BF65;
+        this.ringWall = 0xFFD9AE55; this.ringLine = 0xFFC9963F; this.newBestColor = 0xFFF6C96A;
+      } else {
+        this.scenery = new ValleyScenery();
+        this.sounds = new PianoSounds(muted);
+        this.ringLeft = 0xFFF6D58F; this.ringMid = 0xFFFFF8E6; this.ringRight = 0xFFFCE6B0;
+        this.ringWall = 0xFFF0C77E; this.ringLine = 0x735B4A3A; this.newBestColor = 0xFFC48A45;
+      }
+
+      this.fill.setStyle(Paint.Style.FILL);
+      this.wirePaint.setStyle(Paint.Style.STROKE);
+      this.wirePaint.setStrokeJoin(Paint.Join.ROUND);
+      this.wirePaint.setStrokeCap(Paint.Cap.ROUND);
+      this.wirePaint.setColor(INK);
+      this.textPaint.setTextAlign(Paint.Align.CENTER);
+      this.edgePaint.setStyle(Paint.Style.STROKE);
+      this.edgePaint.setStrokeCap(Paint.Cap.ROUND);
+      this.edgePaint.setStrokeJoin(Paint.Join.ROUND);
     }
-  });
-  window.addEventListener('resize', resize);
 
-  function toggleMute() {
-    Sounds.setMuted(!Sounds.isMuted());
-    if (!Sounds.isMuted()) Sounds.hop();
-  }
+    // ---------------------------------------------------------------- lifecycle
 
-  // ------------------------------------------------------------------ update
-
-  function update(dt) {
-    time += dt;
-    stateTime += dt;
-    let t = pendingTap;
-    pendingTap = null;
-    if (t && (state === READY || state === DEAD) && onMuteButton(t.x, t.y)) {
-      toggleMute();
-      t = null;
+    resume() {
+      this.running = true;
+      this.sounds.resume();
     }
 
-    switch (state) {
-      case INTRO:
-        if (!introChimed && stateTime > 0.5) { introChimed = true; Sounds.best(); }
-        for (const ht of hearts) {
-          ht.y -= ht.speed * dt;
-          if (ht.y < -ht.size * 2) { ht.y = h + ht.size * 2; ht.x = Math.random() * w; }
+    release() {
+      this.sounds.release();
+    }
+
+    pause() {
+      this.sounds.pause();
+      this.running = false;
+    }
+
+    /** What surfaceChanged did. */
+    resize(width, height) {
+      const sizeChanged = width !== this.W || height !== this.H;
+      this.W = width;
+      this.H = height;
+      if (!this.initialized || sizeChanged) {
+        this.scenery.resize(this.W, this.H);
+        this.reset();
+      }
+      this.initialized = true;
+      this.surfaceReady = true;
+    }
+
+    /** What onTouchEvent did: only a finger going down counts. */
+    touch(type, x, y) {
+      if (type === 'down') {
+        this.tapX = x;
+        this.tapY = y;
+        this.pendingTap = true;
+        return true;
+      }
+      return false;
+    }
+
+    /** One pass of the Java game loop. */
+    frame(dt, c) {
+      dt = Math.min(dt, 1 / 30);
+      if (this.surfaceReady && this.initialized) {
+        this.update(dt);
+        if (c) this.render(c);
+      }
+    }
+
+    // ---------------------------------------------------------------- game logic
+
+    reset() {
+      const W = this.W, H = this.H;
+      this.state = READY;
+      this.stateTime = 0;
+      this.score = 0;
+      this.newBest = false;
+      this.bestChimed = false;
+      this.sounds.restartSong();
+      this.wavePhase = 0;
+      this.waveCenter = H * 0.5;
+      // Wide, chunky hoop seen at an angle.
+      this.rx = W * 0.145;
+      this.ry = W * 0.218;
+      this.thick = W * 0.051;
+      this.hoopX = W * 0.32;
+      this.hoopY = H * 0.5;
+      this.hoopVy = 0;
+      this.gravity = H * 1.4;
+      this.jumpV = -H * 0.28;
+      this.camX = 0;
+      this.speed = W * 0.42;
+      this.seg = W * 0.2;
+      this.flatLeft = 7;
+      this.wire.length = 0;
+      this.shards.length = 0;
+      this.bits.length = 0;
+      this.shake = 0;
+      this.scorePop = 0;
+      this.wirePaint.setStrokeWidth(W * (this.space ? 0.014 : 0.026));
+
+      this.wire.push([-this.seg * 2, H * 0.5, 1]);
+      this.wire.push([-this.seg, H * 0.5, 1]);
+      this.extendWire();
+    }
+
+    extendWire() {
+      const W = this.W, H = this.H, wire = this.wire;
+      while (wire[wire.length - 1][0] < this.camX + W + this.seg * 3) {
+        const lastP = wire[wire.length - 1];
+        let y;
+        if (this.flatLeft > 0) {
+          this.flatLeft--;
+          y = H * 0.5;
+        } else {
+          // Difficulty: an easy, rhythmic start that grows slowly up to 80 points,
+          // then gets properly hard from 80 to 150.
+          const easy = Math.min(this.score, 80) / 80;
+          const hard = Math.max(0, Math.min(this.score - 80, 70)) / 70;
+          // Smooth regular waves, so steady tapping keeps the ring on the rope
+          // and the notes come out in an even rhythm.
+          const waveAmp = H * (0.022 + 0.035 * easy + 0.025 * hard);
+          this.wavePhase += 0.8 + 0.45 * hard * this.rnd.nextFloat();
+          // The middle of the waves wanders a little, more as the game goes on.
+          this.waveCenter += (this.rnd.nextFloat() * 2 - 1) * H * (0.008 + 0.025 * easy + 0.03 * hard);
+          this.waveCenter = Math.max(H * 0.38, Math.min(H * 0.62, this.waveCenter));
+          const bump = (this.rnd.nextFloat() * 2 - 1) * H * (0.003 + 0.02 * easy + 0.05 * hard);
+          y = this.waveCenter + Math.sin(this.wavePhase) * waveAmp + bump;
+          y = Math.max(H * 0.24, Math.min(H * 0.76, y));
         }
-        if (stateTime > INTRO_TIME || (t && stateTime > 0.6)) reset();
-        break;
+        const x = lastP[0] + this.seg;
+        wire.push([x, y, x <= this.hoopX ? 1 : 0]);
+      }
+      // Drop points far off the left edge (keep one spare for the spline).
+      while (wire.length > 4 && wire[2][0] < this.camX - this.seg) wire.splice(0, 1);
+    }
 
-      case READY:
-        hoopY = h * 0.5 + Math.sin(time * 2.6) * RY * 0.18;
-        if (t) { setState(PLAYING); hoopVy = JUMP_V; Sounds.hop(); }
-        break;
+    /** Wire height at a world x: a smooth Catmull-Rom curve through the control points. */
+    wireY(wx) {
+      const wire = this.wire;
+      const n = wire.length;
+      for (let i = 0; i < n - 1; i++) {
+        const p1 = wire[i], p2 = wire[i + 1];
+        if (wx >= p1[0] && wx <= p2[0]) {
+          const y0 = wire[Math.max(0, i - 1)][1];
+          const y3 = wire[Math.min(n - 1, i + 2)][1];
+          const y1 = p1[1], y2 = p2[1];
+          const t = (wx - p1[0]) / (p2[0] - p1[0]);
+          const t2 = t * t, t3 = t2 * t;
+          return 0.5 * ((2 * y1) + (-y0 + y2) * t
+            + (2 * y0 - 5 * y1 + 4 * y2 - y3) * t2
+            + (-y0 + 3 * y1 - 3 * y2 + y3) * t3);
+        }
+      }
+      return wire[n - 1][1];
+    }
 
-      case PLAYING:
-        if (t) { hoopVy = JUMP_V; Sounds.hop(); }
-        hoopVy += GRAVITY * dt;
-        hoopY += hoopVy * dt;
-        speed = 0.42 + 0.012 * Math.min(score, 40);
-        camX += speed * dt;
-        extendWire();
-        for (const p of wire) {
-          if (!p.scored && p.x - camX <= hoopX) {
-            p.scored = true;
-            score++;
-            scorePop = 1;
-            Sounds.score(score);
+    setState(s) {
+      this.state = s;
+      this.stateTime = 0;
+    }
+
+    update(dt) {
+      const W = this.W, H = this.H;
+      this.time += dt;
+      this.stateTime += dt;
+      this.scenery.update(dt, this.state === PLAYING ? this.speed : 0);
+      let tap = this.pendingTap;
+      this.pendingTap = false;
+      if (tap && (this.state === READY || this.state === DEAD) && this.onMuteButton(this.tapX, this.tapY)) {
+        this.sounds.setMuted(!this.sounds.isMuted());
+        Prefs.putBoolean('muted', this.sounds.isMuted());
+        if (!this.sounds.isMuted()) this.sounds.best();
+        tap = false;
+      }
+      if (tap && (this.state === READY || this.state === DEAD) && Ui.onWorldsButton(this.tapX, this.tapY, W)) {
+        tap = false;
+        if (!this.exiting) {
+          this.exiting = true;
+          post(this.onExit);
+        }
+      }
+
+      switch (this.state) {
+        case READY:
+          this.hoopY = H * 0.5 + Math.sin(this.time * 2.6) * this.ry * 0.18;
+          if (tap) {
+            this.setState(PLAYING);
+            this.hoopVy = this.jumpV;
+            this.sounds.tap();
+            if (!this.space) this.shakeOff();
           }
+          break;
+
+        case PLAYING:
+          if (tap) {
+            this.hoopVy = this.jumpV;
+            this.sounds.tap();
+            if (!this.space) this.shakeOff();
+          }
+          this.hoopVy += this.gravity * dt;
+          this.hoopY += this.hoopVy * dt;
+          this.speed = W * (0.40 + 0.0025 * Math.min(this.score, 80)
+            + 0.005 * Math.max(0, Math.min(this.score - 80, 70)));
+          this.camX += this.speed * dt;
+          this.extendWire();
+
+          for (const p of this.wire) {
+            if (p[2] === 0 && p[0] - this.camX <= this.hoopX) {
+              p[2] = 1;
+              this.score++;
+              this.scorePop = 1;
+            }
+          }
+
+          if (this.hitsWire() || this.hoopY - this.ry < 0 || this.hoopY + this.ry > H) this.die();
+          break;
+
+        case DEAD:
+          if (this.newBest && !this.bestChimed && this.stateTime > 0.45) {
+            this.bestChimed = true;
+            this.sounds.best();
+          }
+          if (tap && this.stateTime > 0.7) this.reset();
+          break;
+      }
+
+      const shards = this.shards;
+      for (let i = shards.length - 1; i >= 0; i--) {
+        const s = shards[i];
+        s[3] += this.gravity * 0.6 * dt;
+        s[0] += s[2] * dt;
+        s[1] += s[3] * dt;
+        s[5] += s[6] * dt;
+        s[4] -= dt;
+        if (s[4] <= 0) shards.splice(i, 1);
+      }
+      const bits = this.bits;
+      for (let i = bits.length - 1; i >= 0; i--) {
+        const b = bits[i];
+        b[4] -= dt;
+        if (b[4] <= 0) {
+          bits.splice(i, 1);
+          continue;
         }
-        if (hitsWire() || hoopY - RY < 0 || hoopY + RY > h) die();
-        break;
-
-      case DEAD:
-        if (newBest && !bestChimed && stateTime > 0.45) { bestChimed = true; Sounds.best(); }
-        if (t && stateTime > 0.7) reset();
-        break;
+        const kind = Math.trunc(b[7]);
+        if (kind === POWDER) {
+          // Light powder: slows in the air and drifts down, spreading a little.
+          b[2] *= Math.exp(-dt * 2);
+          b[3] = Math.min(b[3] + H * 0.3 * dt, W * 0.12);
+          b[6] += this.thick * 0.12 * dt;
+        } else {
+          b[3] += H * (kind === CLUMP ? 1.3 : 1.1) * dt;
+        }
+        // The ring moves on through the air, so what falls off is left behind a little.
+        const behind = this.state === PLAYING ? this.speed * (kind === POWDER ? 0.35 : 0.15) : 0;
+        b[0] += (b[2] - behind) * dt;
+        b[1] += b[3] * dt;
+      }
+      const hits = this.sounds.noteHits();
+      if (hits !== this.seenNoteHits) {
+        if (this.state === PLAYING && this.pulses.length < 4) this.pulses.push([0, 1]);
+        this.seenNoteHits = hits;
+      }
+      const pulses = this.pulses;
+      for (let i = pulses.length - 1; i >= 0; i--) {
+        const p = pulses[i];
+        p[0] += dt;
+        if (p[0] > PULSE_TIME || this.state === DEAD) pulses.splice(i, 1);
+      }
+      this.shake = Math.max(0, this.shake - W * 0.1 * dt);
+      this.flash = Math.max(0, this.flash - dt * 3);
+      this.scorePop = Math.max(0, this.scorePop - dt * 5);
     }
 
-    for (let i = shards.length - 1; i >= 0; i--) {
-      const s = shards[i];
-      s.vy += GRAVITY * 0.6 * dt;
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
-      s.angle += s.spin * dt;
-      s.life -= dt;
-      if (s.life <= 0) shards.splice(i, 1);
-    }
-    shake = Math.max(0, shake - 0.1 * dt);
-    flash = Math.max(0, flash - dt * 3);
-    scorePop = Math.max(0, scorePop - dt * 5);
-    canvas.style.cursor = state === PLAYING ? 'none' : 'default';
-  }
-
-  /** The wire must pass through the hoop's opening without touching the rim. */
-  function hitsWire() {
-    const irx = RX - THICK, iry = RY - THICK, margin = WIRE_W * 0.5;
-    for (const o of [-0.5, 0, 0.5]) {
-      const half = iry * Math.sqrt(1 - o * o) - margin;
-      if (Math.abs(wireY(camX + hoopX + o * irx) - hoopY) > half) return true;
-    }
-    return false;
-  }
-
-  function die() {
-    setState(DEAD);
-    shake = 0.035;
-    flash = 1;
-    Sounds.crash();
-    if (navigator.vibrate) navigator.vibrate(60);
-    // iPhone app: ask the native side for a haptic bump.
-    const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.haptic;
-    if (native) native.postMessage('crash');
-    for (let i = 0; i < 26; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const v = 0.25 + Math.random() * 0.55;
-      shards.push({
-        x: hoopX + Math.cos(a) * (RX - THICK * 0.5), y: hoopY + Math.sin(a) * (RY - THICK * 0.5),
-        vx: Math.cos(a) * v, vy: Math.sin(a) * v - 0.35,
-        life: 0.9 + Math.random() * 0.5, angle: Math.random() * 360, spin: (Math.random() * 2 - 1) * 540,
-        size: THICK * (0.5 + Math.random() * 0.7),
-      });
-    }
-    if (score > best) {
-      best = score;
-      newBest = true;
-      try { localStorage.setItem('best', String(best)); } catch (e) { /* ignore */ }
-    }
-  }
-
-  // ------------------------------------------------------------------ drawing
-
-  function render() {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = BACKGROUND;
-    ctx.fillRect(0, 0, W, H);
-
-    if (state === INTRO) { renderIntro(); return; }
-
-    // World drawing in units.
-    ctx.save();
-    ctx.scale(U, U);
-    if (shake > 0) ctx.translate((Math.random() * 2 - 1) * shake, (Math.random() * 2 - 1) * shake);
-
-    const showHoop = state !== DEAD;
-    if (showHoop) drawHoopHalf(true);   // back (left) half, behind the wire
-
-    ctx.beginPath();
-    const step = 1 / 72;
-    for (let sx = -step; sx <= w + step; sx += step) {
-      const y = wireY(camX + sx);
-      if (sx < 0) ctx.moveTo(sx, y); else ctx.lineTo(sx, y);
-    }
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = WIRE_W;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.stroke();
-
-    if (showHoop) drawHoopHalf(false);  // front (right) half, over the wire
-
-    ctx.fillStyle = HOOP;
-    for (const s of shards) {
-      ctx.globalAlpha = Math.min(1, s.life / 0.5);
-      ctx.save();
-      ctx.translate(s.x, s.y);
-      ctx.rotate(s.angle * Math.PI / 180);
-      const hs = s.size * 0.5;
-      roundRect(-hs, -hs * 0.6, hs * 2, hs * 1.2, hs * 0.3);
-      ctx.fill();
-      ctx.restore();
-    }
-    ctx.globalAlpha = 1;
-    ctx.restore();
-
-    if (flash > 0) {
-      ctx.fillStyle = `rgba(255,255,255,${0.78 * flash})`;
-      ctx.fillRect(0, 0, W, H);
-    }
-    drawHud();
-  }
-
-  function ellipse(cx, cy, rx, ry) {
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-  }
-
-  /**
-   * Thick hoop seen slightly from the side. O = outer ellipse, H = opening (centred),
-   * L = opening-sized ellipse shifted left. Light face = O - L - H, dark face = (L and O) - H.
-   */
-  function drawHoopHalf(back) {
-    const cx = hoopX, cy = hoopY, irx = RX - THICK, iry = RY - THICK;
-    const big = 100;
-    ctx.save();
-    ctx.beginPath();
-    if (back) ctx.rect(-big, -big, cx + big, big * 2); else ctx.rect(cx, -big, big * 2, big * 2);
-    ctx.clip();
-
-    const outsideOf = (fn) => {           // clip to everything outside a shape
-      ctx.beginPath();
-      ctx.rect(-big, -big, big * 2, big * 2);
-      fn();
-      ctx.clip('evenodd');
-    };
-    const L = () => ctx.ellipse(cx - THICK * 1.075, cy, irx + THICK * 0.075, iry * 1.04, 0, 0, Math.PI * 2);
-    const Hh = () => ellipse(cx, cy, irx, iry);
-    const O = () => ellipse(cx, cy, RX, RY);
-
-    // Light outer face
-    ctx.save();
-    outsideOf(L);
-    outsideOf(Hh);
-    ctx.beginPath(); O();
-    ctx.fillStyle = HOOP;
-    ctx.fill();
-    ctx.restore();
-
-    // Dark inside wall
-    ctx.save();
-    ctx.beginPath(); O(); ctx.clip();
-    outsideOf(Hh);
-    ctx.beginPath(); L();
-    ctx.fillStyle = HOOP_WALL;
-    ctx.fill();
-    ctx.restore();
-
-    ctx.restore();
-  }
-
-  function roundRect(x, y, ww, hh, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + ww, y, x + ww, y + hh, r);
-    ctx.arcTo(x + ww, y + hh, x, y + hh, r);
-    ctx.arcTo(x, y + hh, x, y, r);
-    ctx.arcTo(x, y, x + ww, y, r);
-    ctx.closePath();
-  }
-
-  /** Text in screen pixels; size in units, x/y in units. spacing is in em. */
-  function text(s, x, y, size, color, alpha, weight, spacing = 0, rtl = false) {
-    const px = size * U;
-    ctx.font = `${weight} ${px}px ${FONT}`;
-    ctx.letterSpacing = spacing ? `${spacing * px}px` : '0px';
-    ctx.direction = rtl ? 'rtl' : 'ltr';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = color;
-    ctx.globalAlpha = alpha;
-    if (spacing && !HAS_LETTER_SPACING) {
-      // Older WebKit (iPhone) ignores ctx.letterSpacing: place letters one by one instead.
-      const gap = spacing * px;
-      const widths = [...s].map((ch) => ctx.measureText(ch).width);
-      const total = widths.reduce((sum, cw) => sum + cw, 0) + gap * (widths.length - 1);
-      let cx = x * U - total / 2;
-      ctx.textAlign = 'left';
-      [...s].forEach((ch, i) => { ctx.fillText(ch, cx, y * U); cx += widths[i] + gap; });
-    } else {
-      // Letter spacing adds space after the last letter too; shift to stay centred.
-      ctx.fillText(s, x * U + (spacing ? spacing * px / 2 : 0), y * U);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  function drawHud() {
-    const a = Math.min(1, stateTime / 0.35);
-    const cx = w / 2;
-    if (state === PLAYING) {
-      text(String(score), cx, h * 0.17, 0.2 * (1 + 0.18 * scorePop), INK, 1, 300);
-    } else if (state === READY) {
-      text('LOOP RIDER', cx, h * 0.17, 0.105, INK, a, 500, 0.12);
-      const pulse = 0.55 + 0.45 * Math.sin(time * 4);
-      text(isTouch ? 'TAP TO HOP' : 'CLICK OR PRESS SPACE TO HOP', cx, h * 0.235, isTouch ? 0.05 : 0.04,
-        INK_SOFT, a * pulse, 500, 0.3);
-      text('BEST', cx, h * 0.79, 0.04, INK_SOFT, a, 500, 0.3);
-      text(String(best), cx, h * 0.865, 0.14, INK, a, 300);
-    } else if (state === DEAD) {
-      text('SCORE', cx, h * 0.14, 0.04, INK_SOFT, a, 500, 0.3);
-      text(String(score), cx, h * 0.255, 0.26, INK, a, 300);
-      if (newBest) text('NEW BEST!', cx, h * 0.315, 0.05, HOOP, a, 500, 0.2);
-      else text('BEST  ' + best, cx, h * 0.315, 0.045, INK_SOFT, a, 500, 0.2);
-      if (stateTime > 0.7) {
-        const pulse = 0.55 + 0.45 * Math.sin(time * 4);
-        text(isTouch ? 'TAP TO RETRY' : 'CLICK OR PRESS SPACE TO RETRY', cx, h * 0.8, isTouch ? 0.05 : 0.04,
-          INK, pulse, 500, 0.3);
+    /**
+     * Version 2: a hop shakes some of the settled snow off the top of the ring (a puff of
+     * powder and a clump or two), or, when it's wet, a few drops of water. Not too much.
+     */
+    shakeOff() {
+      const W = this.W, rnd = this.rnd;
+      const hoopX = this.hoopX, hoopY = this.hoopY, rx = this.rx, ry = this.ry, thick = this.thick;
+      this.shakeTime = this.time;
+      if (this.bits.length > 80) return;
+      const depth = this.scenery.snowDepth(), wet = this.scenery.wetness();
+      const powder = Math.round(9 * depth), clumps = Math.round(2 * depth);
+      for (let i = 0; i < powder; i++) {
+        const th = (rnd.nextFloat() - 0.5) * 1.7 - Math.PI / 2;
+        this.bits.push([hoopX + rx * Math.cos(th), hoopY + ry * Math.sin(th) - thick * 0.25,
+          (rnd.nextFloat() - 0.5) * W * 0.3, -W * (0.04 + rnd.nextFloat() * 0.14),
+          1.1, 1.1, thick * (0.1 + rnd.nextFloat() * 0.13), POWDER]);
+      }
+      for (let i = 0; i < clumps; i++) {
+        const th = (rnd.nextFloat() - 0.5) * 1.4 - Math.PI / 2;
+        this.bits.push([hoopX + rx * 1.05 * Math.cos(th), hoopY + ry * Math.sin(th),
+          (rnd.nextFloat() - 0.5) * W * 0.2, -W * (0.04 + rnd.nextFloat() * 0.08),
+          1, 1, thick * (0.13 + rnd.nextFloat() * 0.1), CLUMP]);
+      }
+      const spray = Math.round(12 * wet), drips = Math.round(4 * wet);
+      for (let i = 0; i < spray; i++) {
+        const th = rnd.nextFloat() * Math.PI * 2;
+        const cs = Math.cos(th), sn = Math.sin(th);
+        this.bits.push([hoopX + rx * cs, hoopY + ry * sn,
+          cs * W * (0.2 + rnd.nextFloat() * 0.3), sn * W * 0.25 - W * 0.2,
+          0.7, 0.7, W * (0.006 + rnd.nextFloat() * 0.005), DROP]);
+      }
+      for (let i = 0; i < drips; i++) {
+        const th = Math.PI / 2 + (rnd.nextFloat() - 0.5) * 2;
+        this.bits.push([hoopX + rx * Math.cos(th), hoopY + ry * Math.sin(th),
+          (rnd.nextFloat() - 0.5) * W * 0.04, W * rnd.nextFloat() * 0.08,
+          0.8, 0.8, W * (0.007 + rnd.nextFloat() * 0.005), DROP]);
       }
     }
-    if (state === READY || state === DEAD) drawMuteButton(a);
-  }
 
-  const isTouch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-
-  // Mute button in the top-right corner of the menu screens.
-  const muteCx = () => w - 0.1 - safeRight;
-  const muteCy = () => 0.1 + safeTop;
-  function onMuteButton(x, y) {
-    const dx = x - muteCx(), dy = y - muteCy();
-    return dx * dx + dy * dy <= 0.09 * 0.09;
-  }
-
-  function drawMuteButton(alpha) {
-    const cx = muteCx(), cy = muteCy(), u = 0.012;
-    ctx.save();
-    ctx.scale(U, U);
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = INK_SOFT;
-    ctx.strokeStyle = INK_SOFT;
-    ctx.beginPath();
-    ctx.moveTo(cx - 3.2 * u, cy - 1.3 * u);
-    ctx.lineTo(cx - 1.6 * u, cy - 1.3 * u);
-    ctx.lineTo(cx + 0.6 * u, cy - 3.3 * u);
-    ctx.lineTo(cx + 0.6 * u, cy + 3.3 * u);
-    ctx.lineTo(cx - 1.6 * u, cy + 1.3 * u);
-    ctx.lineTo(cx - 3.2 * u, cy + 1.3 * u);
-    ctx.closePath();
-    ctx.fill();
-    ctx.lineWidth = u * 0.55;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    if (Sounds.isMuted()) {
-      ctx.moveTo(cx + 1.9 * u, cy - 1.3 * u); ctx.lineTo(cx + 4.5 * u, cy + 1.3 * u);
-      ctx.moveTo(cx + 1.9 * u, cy + 1.3 * u); ctx.lineTo(cx + 4.5 * u, cy - 1.3 * u);
-    } else {
-      ctx.ellipse(cx + 1.4 * u, cy, 2.2 * u, 2.2 * u, 0, -Math.PI / 4, Math.PI / 4);
-      ctx.moveTo(cx + 1.9 * u + 3.3 * u * Math.cos(-Math.PI / 4), cy + 3.6 * u * Math.sin(-Math.PI / 4));
-      ctx.ellipse(cx + 1.9 * u, cy, 3.3 * u, 3.6 * u, 0, -Math.PI / 4, Math.PI / 4);
+    /** The wire must pass through the hoop's opening without touching the rim. */
+    hitsWire() {
+      const irx = this.rx - this.thick, iry = this.ry - this.thick;
+      const margin = this.wirePaint.getStrokeWidth() * 0.5;
+      const offsets = [-0.5, 0, 0.5];
+      for (const o of offsets) {
+        const half = iry * Math.sqrt(1 - o * o) - margin;
+        const wy = this.wireY(this.camX + this.hoopX + o * irx);
+        if (Math.abs(wy - this.hoopY) > half) return true;
+      }
+      return false;
     }
-    ctx.stroke();
-    ctx.restore();
-  }
 
-  function heart(cx, cy, s) {
-    ctx.beginPath();
-    ctx.moveTo(cx, cy + s * 0.9);
-    ctx.bezierCurveTo(cx - s * 1.5, cy - s * 0.1, cx - s * 0.9, cy - s * 1.3, cx, cy - s * 0.55);
-    ctx.bezierCurveTo(cx + s * 0.9, cy - s * 1.3, cx + s * 1.5, cy - s * 0.1, cx, cy + s * 0.9);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  /** Welcome screen: a beating heart and the dedication in Persian. */
-  function renderIntro() {
-    const fadeIn = Math.min(1, stateTime / 0.8);
-    const fadeOut = Math.min(1, Math.max(0, (INTRO_TIME - stateTime) / 0.6));
-    const fade = fadeIn * fadeOut;
-    const cx = w / 2;
-
-    ctx.save();
-    ctx.scale(U, U);
-    ctx.fillStyle = HOOP;
-    for (const ht of hearts) {
-      const x = ht.x + Math.sin(time * 1.5 + ht.phase) * 0.02;
-      // Fade out behind the big heart and the text so they stay clean.
-      let clear = 1;
-      if (Math.abs(x - cx) < 0.4) clear = Math.min(1, Math.max(0, (Math.abs(ht.y - h * 0.51) - h * 0.2) / (h * 0.05)));
-      ctx.globalAlpha = 0.22 * fade * clear;
-      heart(x, ht.y, ht.size);
+    die() {
+      const W = this.W, rnd = this.rnd;
+      this.setState(DEAD);
+      this.shake = W * 0.035;
+      this.flash = 1;
+      this.sounds.crash();
+      post(() => haptic());
+      for (let i = 0; i < 26; i++) {
+        const a = rnd.nextDouble() * Math.PI * 2;
+        const v = W * (0.25 + rnd.nextFloat() * 0.55);
+        const px = this.hoopX + Math.cos(a) * (this.rx - this.thick * 0.5);
+        const py = this.hoopY + Math.sin(a) * (this.ry - this.thick * 0.5);
+        this.shards.push([px, py, Math.cos(a) * v, Math.sin(a) * v - W * 0.35,
+          0.9 + rnd.nextFloat() * 0.5, rnd.nextFloat() * 360, (rnd.nextFloat() * 2 - 1) * 540,
+          this.thick * (0.5 + rnd.nextFloat() * 0.7)]);
+      }
+      if (this.score > this.best) {
+        this.best = this.score;
+        this.newBest = true;
+        Worlds.saveBest(this.world, this.best);
+      }
     }
-    const beat = Math.pow(Math.max(0, Math.sin(time * 3.2)), 8);
-    const rise = (1 - fadeIn) * h * 0.03;
-    ctx.globalAlpha = fade;
-    heart(cx, h * 0.36 + rise, 0.1 * (1 + 0.08 * beat));
-    ctx.fillStyle = INK_SOFT;
-    ctx.globalAlpha = 0.47 * fade;
-    ctx.fillRect(cx - 0.06, h * 0.69 + rise, 0.12, 0.004);
-    ctx.restore();
 
-    text('این بازی برای', cx, h * 0.5 + rise, 0.07, INK, fade, 400, 0, true);
-    text('مامان فروغ', cx, h * 0.585 + rise, 0.13, HOOP, fade, 700, 0, true);
-    text('ساخته شده', cx, h * 0.65 + rise, 0.07, INK, fade, 400, 0, true);
+    // ---------------------------------------------------------------- drawing
+
+    render(c) {
+      const W = this.W, H = this.H, fill = this.fill, oval = this.oval;
+      this.scenery.drawBackground(c);
+
+      c.save();
+      if (this.shake > 0) {
+        c.translate((this.rnd.nextFloat() * 2 - 1) * this.shake, (this.rnd.nextFloat() * 2 - 1) * this.shake);
+      }
+
+      const showHoop = this.state !== DEAD;
+      if (showHoop) this.buildHoop();
+
+      if (showHoop) {
+        if (this.space) {
+          // A little glow, only a little, and a soft pulse on each note of the song.
+          this.drawGlow(c);
+          this.drawPulses(c);
+        } else {
+          // The ring of light's halo: soft in daylight, bright at night.
+          this.drawHalo(c);
+        }
+      }
+
+      // Web: Android's clipRect is not anti-aliased (it snaps to whole pixels); the canvas clip is,
+      // which would leave a faint seam down the ring where the two halves meet. Snap like Android.
+      const split = Math.round(this.hoopX);
+
+      // Back (left) half of the hoop goes behind the rope.
+      if (showHoop) {
+        c.save();
+        c.clipRect(0, 0, split, H);
+        this.drawHoop(c);
+        c.restore();
+      }
+
+      this.drawRope(c);
+
+      // Front (right) half over the rope.
+      if (showHoop) {
+        c.save();
+        c.clipRect(split, 0, W, H);
+        this.drawHoop(c);
+        c.restore();
+      }
+
+      if (!this.space) {
+        if (showHoop) {
+          this.drawRingSnow(c);
+          this.drawRingShine(c);
+        }
+        this.drawBits(c);
+      }
+
+      // Shards from a crash
+      fill.setColor(SHARD);
+      for (const s of this.shards) {
+        fill.setAlpha(Math.trunc(255 * Math.min(1, s[4] / 0.5)));
+        c.save();
+        c.rotate(s[5], s[0], s[1]);
+        const hs = s[7] * 0.5;
+        oval.set(s[0] - hs, s[1] - hs * 0.6, s[0] + hs, s[1] + hs * 0.6);
+        c.drawRoundRect(oval, hs * 0.3, hs * 0.3, fill);
+        c.restore();
+      }
+      fill.setAlpha(255);
+      c.restore();
+
+      this.scenery.drawWeather(c);
+
+      if (this.flash > 0) {
+        fill.setColor(Color.WHITE);
+        fill.setAlpha(Math.trunc(200 * this.flash));
+        c.drawRect(0, 0, W, H, fill);
+        fill.setAlpha(255);
+      }
+
+      this.drawHud(c);
+    }
+
+    /** The rope, following the same curve the collisions use. */
+    drawRope(c) {
+      if (!this.space) {
+        this.drawBraidedRope(c);
+        return;
+      }
+      // Version 3: a clean, pale starlight rope.
+      const W = this.W;
+      this.wirePath.reset();
+      const step = W / 72;
+      for (let sx = -step; sx <= W + step; sx += step) {
+        const y = this.wireY(this.camX + sx);
+        if (sx < 0) this.wirePath.moveTo(sx, y);
+        else this.wirePath.lineTo(sx, y);
+      }
+      this.wirePaint.setColor(ROPE_V3);
+      c.drawPath(this.wirePath, this.wirePaint);
+    }
+
+    /** Version 2: a braided rope that gathers snow, and gets wet and drips in the rain. */
+    drawBraidedRope(c) {
+      const W = this.W, H = this.H, camX = this.camX;
+      const wirePaint = this.wirePaint, wirePath = this.wirePath, fill = this.fill;
+      const ropeXs = this.ropeXs, ropeYs = this.ropeYs;
+      const w = wirePaint.getStrokeWidth();
+      const rain = this.scenery.rain(), depth = this.scenery.snowDepth(), wet = this.scenery.wetness();
+
+      wirePath.reset();
+      const step = W / 72;
+      let count = 0;
+      for (let sx = -step; sx <= W + step && count < ropeXs.length; sx += step) {
+        const y = this.wireY(camX + sx);
+        ropeXs[count] = sx;
+        ropeYs[count++] = y;
+        if (sx < 0) wirePath.moveTo(sx, y);
+        else wirePath.lineTo(sx, y);
+      }
+      wirePaint.setStrokeWidth(w);
+      wirePaint.setColor(Scenery.mix(ROPE_V2, ROPE_WET, wet));
+      c.drawPath(wirePath, wirePaint);
+
+      // Twisted strands: short diagonal strokes fixed to the rope, so they travel with it.
+      wirePaint.setColor(Scenery.mix(ROPE_DARK, ROPE_WET_DARK, wet));
+      wirePaint.setStrokeWidth(w * 0.2);
+      const gap = w * 0.85;
+      const first = Math.floor((camX - gap) / gap) * gap;
+      for (let wx = first; wx < camX + W + gap; wx += gap) {
+        const sx = wx - camX;
+        const y = this.wireY(wx);
+        const dy = (this.wireY(wx + 1) - this.wireY(wx - 1)) * 0.5;
+        const len = Math.sqrt(1 + dy * dy);
+        const tx = 1 / len, ty = dy / len;    // along the rope
+        const nx = -ty, ny = tx;              // across the rope
+        const h = w * 0.42, d = w * 0.3;
+        c.drawLine(sx - nx * h - tx * d, y - ny * h - ty * d, sx + nx * h + tx * d, y + ny * h + ty * d, wirePaint);
+      }
+
+      // Light along the top edge of the dry rope.
+      if (wet < 0.99) {
+        wirePaint.setColor(ROPE_LIGHT);
+        wirePaint.setAlpha(Math.trunc(140 * (1 - wet)));
+        wirePaint.setStrokeWidth(w * 0.2);
+        c.save();
+        c.translate(0, -w * 0.28);
+        c.drawPath(wirePath, wirePaint);
+        c.restore();
+      }
+      // Wet: a bright shine along the top and little glints on the strands.
+      if (wet > 0.01) {
+        wirePaint.setColor(Color.WHITE);
+        wirePaint.setAlpha(Math.trunc(158 * wet));
+        wirePaint.setStrokeWidth(w * 0.12);
+        c.save();
+        c.translate(0, -w * 0.3);
+        c.drawPath(wirePath, wirePaint);
+        c.restore();
+        fill.setColor(Color.WHITE);
+        fill.setAlpha(Math.trunc(204 * wet));
+        const g = w * 0.85;
+        for (let k = Math.floor(camX / g); k * g < camX + W + g; k++) {
+          const h = Math.sin(k * 12.9898) * 43758.5453;
+          if (h - Math.floor(h) < 0.6) continue;
+          const wx = k * g;
+          c.drawCircle(wx - camX, this.wireY(wx), w * 0.07, fill);
+        }
+        fill.setAlpha(255);
+      }
+      wirePaint.setAlpha(255);
+      wirePaint.setStrokeWidth(w);
+
+      // Snow settled along the top of the whole rope, lumpy, growing as it keeps snowing.
+      if (depth > 0.01) this.drawRopeSnow(c, w, depth, count);
+
+      // Rain drops hanging under the rope, swelling and falling one by one.
+      if (rain > 0.02) {
+        const dropGap = this.seg * 0.37;
+        const startX = Math.floor(camX / dropGap) * dropGap;
+        fill.setColor(0xFFE4EEF5);
+        for (let wx = startX; wx < camX + W + dropGap; wx += dropGap) {
+          const phase = (this.time * 0.6 + Math.abs(Math.sin(wx * 12.9898)) * 7) % 1;
+          const sx = wx - camX;
+          const y = this.wireY(wx) + w * 0.5;
+          const r = w * 0.16 * (0.5 + phase);
+          const fall = phase > 0.85 ? (phase - 0.85) / 0.15 * H * 0.05 : 0;
+          fill.setAlpha(Math.trunc(200 * rain * (phase > 0.85 ? 1 - (phase - 0.85) / 0.15 : 1)));
+          c.drawCircle(sx, y + r + fall, r, fill);
+        }
+        fill.setAlpha(255);
+      }
+    }
+
+    snowColor() { return Scenery.mix(0xFFF8FBFD, 0xFFC9D3E8, this.scenery.night()); }
+
+    snowShadow() { return Scenery.mix(0xFF9BB2CC, 0xFF4E5E88, this.scenery.night()); }
+
+    /** Version 2: a band of snow on top of the rope, everywhere along it. */
+    drawRopeSnow(c, w, depth, count) {
+      const snowPath = this.snowPath, edgePath = this.edgePath;
+      const ropeXs = this.ropeXs, ropeYs = this.ropeYs;
+      snowPath.reset();
+      edgePath.reset();
+      const rise = Math.min(1, depth * 3);
+      for (let i = 0; i < count; i++) {
+        const sx = ropeXs[i], y = ropeYs[i];
+        const t = w * (0.32 + 0.22 * lumps((this.camX + sx) / (w * 1.7))) * depth;
+        const top = y - w * 0.3 - (w * 0.12 + t) * rise;
+        if (i === 0) snowPath.moveTo(sx, top);
+        else snowPath.lineTo(sx, top);
+        if (i === 0) edgePath.moveTo(sx, y - w * 0.26);
+        else edgePath.lineTo(sx, y - w * 0.26);
+      }
+      for (let i = count - 1; i >= 0; i--) snowPath.lineTo(ropeXs[i], ropeYs[i] - w * 0.3);
+      snowPath.close();
+      this.fill.setColor(this.snowColor());
+      c.drawPath(snowPath, this.fill);
+      this.edgePaint.setColor(this.snowShadow());
+      this.edgePaint.setAlpha(140);
+      this.edgePaint.setStrokeWidth(w * 0.13);
+      c.drawPath(edgePath, this.edgePaint);
+    }
+
+    /**
+     * Version 2: snow settled on the ring: a soft cap over the top and a little in the bottom
+     * of the opening. It grows while it snows and dips for a moment when a hop shakes some off.
+     */
+    drawRingSnow(c) {
+      const depth = this.scenery.snowDepth();
+      if (depth < 0.02) return;
+      const hoopX = this.hoopX, hoopY = this.hoopY, rx = this.rx, ry = this.ry, thick = this.thick;
+      const capX = this.capX, capY = this.capY, edgePath = this.edgePath, edgePaint = this.edgePaint;
+      const snow = this.snowColor(), shadow = this.snowShadow();
+      const dip = 1 - 0.3 * Math.exp(-(this.time - this.shakeTime) * 1.2);
+
+      // The cap: from the ring's outer edge outwards, thickest at the top.
+      const n = 28;
+      const cap = thick * 0.8 * depth * dip;
+      for (let j = 0; j <= n; j++) {
+        const ph = -1 + 2 * j / n;
+        const th = ph - Math.PI / 2;
+        const cs = Math.cos(th), sn = Math.sin(th);
+        let nx = cs / rx, ny = sn / ry;
+        const l = Math.hypot(nx, ny);
+        nx /= l;
+        ny /= l;
+        const px = hoopX + rx * cs, py = hoopY + ry * sn;
+        const e = Math.max(0, 1 - ph * ph);
+        const h = cap * Math.pow(e, 0.6) * (1 + 0.12 * (Math.sin(ph * 9 + 1.3) * 0.6
+          + Math.sin(ph * 17 + 0.4) * 0.4));
+        capX[j] = px - nx * thick * 0.14;
+        capY[j] = py - ny * thick * 0.14;
+        capX[n + 1 + j] = px + nx * h;
+        capY[n + 1 + j] = py + ny * h;
+      }
+      this.drawBand(c, n, snow, shadow, thick * 0.12, 153);
+      // A bright edge along the sunny side of the cap.
+      edgePath.reset();
+      for (let j = 3; j <= n * 0.55; j++) {
+        if (j === 3) edgePath.moveTo(capX[n + 1 + j], capY[n + 1 + j]);
+        else edgePath.lineTo(capX[n + 1 + j], capY[n + 1 + j]);
+      }
+      edgePaint.setColor(Color.WHITE);
+      edgePaint.setAlpha(242);
+      edgePaint.setStrokeWidth(Math.max(1.5, this.W * 0.003));
+      c.drawPath(edgePath, edgePaint);
+
+      // A little snow lying in the bottom of the opening.
+      const irx = rx - thick, iry = ry - thick, inner = thick * 0.35 * depth;
+      for (let j = 0; j <= n; j++) {
+        const ph = (-1 + 2 * j / n) * 0.75;
+        const th = Math.PI / 2 + ph;
+        const cs = Math.cos(th), sn = Math.sin(th);
+        let nx = cs / irx, ny = sn / iry;
+        const l = Math.hypot(nx, ny);
+        nx /= l;
+        ny /= l;
+        const px = hoopX + irx * cs, py = hoopY + iry * sn;
+        const e = Math.max(0, 1 - (ph / 0.75) * (ph / 0.75));
+        const h = inner * Math.pow(e, 0.6);
+        capX[j] = px + nx * thick * 0.08;
+        capY[j] = py + ny * thick * 0.08;
+        capX[n + 1 + j] = px - nx * h;
+        capY[n + 1 + j] = py - ny * h;
+      }
+      this.drawBand(c, n, snow, shadow, thick * 0.08, 115);
+    }
+
+    /** Fills the band between capX/Y[0..n] (its base) and [n+1..2n+1] (its top), shading the base. */
+    drawBand(c, n, color, shadow, edgeWidth, edgeAlpha) {
+      const snowPath = this.snowPath, edgePath = this.edgePath, capX = this.capX, capY = this.capY;
+      snowPath.reset();
+      edgePath.reset();
+      for (let j = 0; j <= n; j++) {
+        if (j === 0) {
+          snowPath.moveTo(capX[j], capY[j]);
+          edgePath.moveTo(capX[j], capY[j]);
+        } else {
+          snowPath.lineTo(capX[j], capY[j]);
+          edgePath.lineTo(capX[j], capY[j]);
+        }
+      }
+      for (let j = n; j >= 0; j--) snowPath.lineTo(capX[n + 1 + j], capY[n + 1 + j]);
+      snowPath.close();
+      this.fill.setColor(color);
+      c.drawPath(snowPath, this.fill);
+      this.edgePaint.setColor(shadow);
+      this.edgePaint.setAlpha(edgeAlpha);
+      this.edgePaint.setStrokeWidth(edgeWidth);
+      c.drawPath(edgePath, this.edgePaint);
+    }
+
+    /** Version 2: a wet ring shines. */
+    drawRingShine(c) {
+      const wet = this.scenery.wetness();
+      if (wet < 0.02) return;
+      const hoopX = this.hoopX, hoopY = this.hoopY, rx = this.rx, ry = this.ry, thick = this.thick;
+      this.edgePaint.setColor(Color.WHITE);
+      this.edgePaint.setAlpha(Math.trunc(191 * wet));
+      this.edgePaint.setStrokeWidth(thick * 0.16);
+      this.oval.set(hoopX - rx + thick * 0.35, hoopY - ry + thick * 0.35, hoopX + rx - thick * 0.35, hoopY + ry - thick * 0.35);
+      c.drawArc(this.oval, -72, 40, false, this.edgePaint);
+      c.drawArc(this.oval, 20, 14, false, this.edgePaint);
+    }
+
+    /** Version 2: the snow and water a hop shook off the ring. */
+    drawBits(c) {
+      if (this.bits.length === 0) return;
+      const fill = this.fill, edgePaint = this.edgePaint;
+      const snow = this.snowColor(), shadow = this.snowShadow();
+      for (const b of this.bits) {
+        const a = b[4] / b[5], r = b[6];
+        const kind = Math.trunc(b[7]);
+        if (kind === POWDER) {
+          fill.setColor(snow);
+          fill.setAlpha(Math.trunc(217 * a));
+          c.drawCircle(b[0], b[1], r, fill);
+        } else if (kind === CLUMP) {
+          fill.setColor(shadow);
+          fill.setAlpha(Math.trunc(150 * Math.min(1, a * 3)));
+          c.drawCircle(b[0], b[1] + r * 0.2, r, fill);
+          fill.setColor(snow);
+          fill.setAlpha(Math.trunc(255 * Math.min(1, a * 3)));
+          c.drawCircle(b[0], b[1], r * 0.95, fill);
+        } else {
+          fill.setColor(0xFFE8F3FC);
+          fill.setAlpha(Math.trunc(242 * a));
+          c.drawCircle(b[0], b[1], r, fill);
+          edgePaint.setColor(0xFF3C5578);
+          edgePaint.setAlpha(Math.trunc(115 * a));
+          edgePaint.setStrokeWidth(Math.max(1, this.W * 0.0015));
+          c.drawCircle(b[0], b[1], r, edgePaint);
+          fill.setColor(Color.WHITE);
+          fill.setAlpha(Math.trunc(255 * a));
+          c.drawCircle(b[0] - r * 0.35, b[1] - r * 0.35, r * 0.35, fill);
+        }
+      }
+      fill.setAlpha(255);
+    }
+
+    /** Version 2: the ring of light's golden halo, brighter at night. */
+    drawHalo(c) {
+      if (this.haloShader === null) {
+        this.haloShader = new RadialGradient(0, 0, 1,
+          [0xFFFFD68C, 0x59FFD68C, 0x00FFD68C], [0, 0.55, 1],
+          Shader.TileMode.CLAMP);
+      }
+      const pulse = 1 + 0.05 * Math.sin(this.time * 2.2);
+      c.save();
+      c.translate(this.hoopX, this.hoopY);
+      c.scale(this.rx * 2.2 * pulse, this.ry * 1.9 * pulse);
+      this.fill.setShader(this.haloShader);
+      this.fill.setAlpha(Math.trunc(255 * (0.45 + 0.3 * Math.min(1, this.scenery.night()))));
+      c.drawCircle(0, 0, 1, this.fill);
+      this.fill.setShader(null);
+      this.fill.setAlpha(255);
+      c.restore();
+    }
+
+    /** A faint warm halo behind the ring. */
+    drawGlow(c) {
+      if (this.glowShader === null) {
+        this.glowShader = new RadialGradient(0, 0, 1,
+          [0x29FFD68C, 0x0FFFD68C, 0x00FFD68C], [0, 0.55, 1],
+          Shader.TileMode.CLAMP);
+      }
+      const pulse = 1 + 0.04 * Math.sin(this.time * 2.2);
+      c.save();
+      c.translate(this.hoopX, this.hoopY);
+      c.scale(this.rx * 1.9 * pulse, this.ry * 1.6 * pulse);
+      this.fill.setShader(this.glowShader);
+      this.fill.setAlpha(255);
+      c.drawCircle(0, 0, 1, this.fill);
+      this.fill.setShader(null);
+      c.restore();
+    }
+
+    /** Thin gold rings growing out of the hoop as the song plays its notes. */
+    drawPulses(c) {
+      if (this.pulses.length === 0) return;
+      const p = this.pulsePaint;
+      const hoopX = this.hoopX, hoopY = this.hoopY, rx = this.rx, ry = this.ry;
+      p.setStrokeWidth(Math.max(2, this.W * 0.005));
+      for (const u of this.pulses) {
+        const k = u[0] / PULSE_TIME;
+        p.setColor(this.ringLeft);
+        p.setAlpha(Math.trunc(255 * 0.4 * (1 - k) * u[1]));
+        this.oval.set(hoopX - rx * (1.02 + 0.45 * k), hoopY - ry * (1.02 + 0.3 * k),
+          hoopX + rx * (1.02 + 0.45 * k), hoopY + ry * (1.02 + 0.3 * k));
+        c.drawOval(this.oval, p);
+      }
+    }
+
+    /**
+     * Builds a thick hoop seen slightly from the side.
+     * The light outer face runs over the top, right and bottom; the whole left side shows the
+     * darker inside of the band. Shapes: O = outer ellipse, H = see-through opening (centred),
+     * L = opening-sized ellipse shifted left by the rim thickness.
+     *   light face = O - L - H
+     *   dark face  = (L and O) - H
+     */
+    buildHoop() {
+      const cx = this.hoopX, cy = this.hoopY, rx = this.rx, ry = this.ry, thick = this.thick;
+      const irx = rx - thick, iry = ry - thick;
+      const oval = this.oval;
+
+      this.outer.reset();
+      oval.set(cx - rx, cy - ry, cx + rx, cy + ry);
+      this.outer.addOval(oval, Path.Direction.CW);
+
+      this.inner.reset(); // H: the opening
+      oval.set(cx - irx, cy - iry, cx + irx, cy + iry);
+      this.inner.addOval(oval, Path.Direction.CW);
+
+      this.hole.reset();  // L: opening shifted left so it reaches the outer edge
+      oval.set(cx - irx - thick * 1.15, cy - iry * 1.04, cx + irx - thick, cy + iry * 1.04);
+      this.hole.addOval(oval, Path.Direction.CW);
+
+      this.body.set(this.outer);
+      this.body.op(this.hole, PathOp.DIFFERENCE);
+      this.body.op(this.inner, PathOp.DIFFERENCE);
+
+      this.wall.set(this.hole);
+      this.wall.op(this.outer, PathOp.INTERSECT);
+      this.wall.op(this.inner, PathOp.DIFFERENCE);
+    }
+
+    drawHoop(c) {
+      // Light falls across the ring: warmer gold on the left, almost white in the middle.
+      if (this.ringShader === null || this.ringShaderX !== this.hoopX || this.ringShaderRx !== this.rx) {
+        this.ringShaderX = this.hoopX;
+        this.ringShaderRx = this.rx;
+        this.ringShader = new LinearGradient(this.hoopX - this.rx, 0, this.hoopX + this.rx, 0,
+          [this.ringLeft, this.ringMid, this.ringRight], [0, 0.6, 1],
+          Shader.TileMode.CLAMP);
+      }
+      const fill = this.fill;
+      fill.setShader(this.ringShader);
+      drawOpPath(c, this.body, fill);
+      fill.setShader(null);
+      fill.setColor(this.ringWall);
+      drawOpPath(c, this.wall, fill);
+
+      const ringLinePaint = this.ringLinePaint;
+      ringLinePaint.setStyle(Paint.Style.STROKE);
+      ringLinePaint.setColor(this.ringLine);
+      ringLinePaint.setStrokeWidth(Math.max(1.5, this.W * 0.0045));
+      c.drawPath(this.outer, ringLinePaint);
+      c.drawPath(this.inner, ringLinePaint);
+    }
+
+    drawHud(c) {
+      const W = this.W, H = this.H;
+      // Web: the whole HUD moves down below the iPhone's notch / status bar (0 elsewhere).
+      const top = Safe.top;
+      const fadeIn = Math.min(1, this.stateTime / 0.35);
+      const a = Math.trunc(255 * fadeIn);
+      const ink = this.scenery.ink(), inkSoft = this.scenery.inkSoft();
+
+      if (this.state === PLAYING) {
+        const size = W * 0.2 * (1 + 0.18 * this.scorePop);
+        this.text(c, String(this.score), W / 2, H * 0.17 + top, size, ink, 255, this.thin, 0);
+      } else if (this.state === READY) {
+        this.text(c, 'LOOP RIDER', W / 2, H * 0.17 + top, W * 0.105, ink, a, this.medium, 0.12);
+        const pulse = 0.55 + 0.45 * Math.sin(this.time * 4);
+        this.text(c, 'TAP TO HOP', W / 2, H * 0.235 + top, W * 0.05, inkSoft, Math.trunc(a * pulse), this.medium, 0.3);
+        this.text(c, 'BEST  ' + this.best, W / 2, H * 0.3 + top, W * 0.05, ink, a, this.medium, 0.2);
+      } else {
+        this.text(c, 'SCORE', W / 2, H * 0.14 + top, W * 0.04, inkSoft, a, this.medium, 0.3);
+        this.text(c, String(this.score), W / 2, H * 0.255 + top, W * 0.26, ink, a, this.thin, 0);
+        if (this.newBest) {
+          this.text(c, 'NEW BEST!', W / 2, H * 0.315 + top, W * 0.05, this.newBestColor, a, this.medium, 0.2);
+        } else {
+          this.text(c, 'BEST  ' + this.best, W / 2, H * 0.315 + top, W * 0.045, inkSoft, a, this.medium, 0.2);
+        }
+        if (this.stateTime > 0.7) {
+          const pulse = 0.55 + 0.45 * Math.sin(this.time * 4);
+          this.text(c, 'TAP TO RETRY', W / 2, H * 0.4 + top, W * 0.05, ink, Math.trunc(255 * pulse), this.medium, 0.3);
+        }
+      }
+      if (this.state !== PLAYING) {
+        this.drawMuteButton(c, a);
+        Ui.drawWorldsButton(c, this.fill, this.oval, W, inkSoft, a);
+      }
+    }
+
+    // Mute button in the top-right corner of the menu screens (kept clear of the notch on the web).
+    muteCx() { return this.W - this.W * 0.1 - Safe.right; }
+    muteCy() { return this.W * 0.1 + Safe.top; }
+
+    onMuteButton(x, y) {
+      const r = this.W * 0.09;
+      const dx = x - this.muteCx(), dy = y - this.muteCy();
+      return dx * dx + dy * dy <= r * r;
+    }
+
+    /** A simple speaker icon: body + cone, with sound waves, or a cross when muted. */
+    drawMuteButton(c, alpha) {
+      const cx = this.muteCx(), cy = this.muteCy(), u = this.W * 0.012;
+      const fill = this.fill, oval = this.oval;
+      fill.setColor(this.scenery.inkSoft());
+      fill.setAlpha(alpha);
+      fill.setStyle(Paint.Style.FILL);
+      const p = this.wirePath;
+      p.reset();
+      p.moveTo(cx - 3.2 * u, cy - 1.3 * u);
+      p.lineTo(cx - 1.6 * u, cy - 1.3 * u);
+      p.lineTo(cx + 0.6 * u, cy - 3.3 * u);
+      p.lineTo(cx + 0.6 * u, cy + 3.3 * u);
+      p.lineTo(cx - 1.6 * u, cy + 1.3 * u);
+      p.lineTo(cx - 3.2 * u, cy + 1.3 * u);
+      p.close();
+      c.drawPath(p, fill);
+
+      fill.setStyle(Paint.Style.STROKE);
+      fill.setStrokeWidth(u * 0.55);
+      fill.setStrokeCap(Paint.Cap.ROUND);
+      if (this.sounds.isMuted()) {
+        c.drawLine(cx + 1.9 * u, cy - 1.3 * u, cx + 4.5 * u, cy + 1.3 * u, fill);
+        c.drawLine(cx + 1.9 * u, cy + 1.3 * u, cx + 4.5 * u, cy - 1.3 * u, fill);
+      } else {
+        oval.set(cx - 0.8 * u, cy - 2.2 * u, cx + 3.6 * u, cy + 2.2 * u);
+        c.drawArc(oval, -45, 90, false, fill);
+        oval.set(cx - 1.4 * u, cy - 3.6 * u, cx + 5.2 * u, cy + 3.6 * u);
+        c.drawArc(oval, -45, 90, false, fill);
+      }
+      fill.setStyle(Paint.Style.FILL);
+      fill.setAlpha(255);
+    }
+
+    text(c, s, x, y, size, color, alpha, tf, spacing) {
+      const textPaint = this.textPaint;
+      textPaint.setTypeface(tf);
+      textPaint.setTextSize(size);
+      textPaint.setLetterSpacing(spacing);
+      textPaint.setColor(color);
+      textPaint.setAlpha(alpha);
+      c.drawText(s, x, y, textPaint);
+    }
   }
 
-  // ------------------------------------------------------------------ main loop
-
-  resize();
-  startIntro();
-  let last = performance.now();
-  function frame(now) {
-    const dt = Math.min((now - last) / 1000, 1 / 30);
-    last = now;
-    update(dt);
-    render();
-    requestAnimationFrame(frame);
-  }
-  requestAnimationFrame(frame);
-
-  // Web version only: cache the game for offline play (not used by the Mac/Windows/iPhone apps).
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(() => { /* offline mode is optional */ });
-  }
+  window.GameView = GameView;
 })();
