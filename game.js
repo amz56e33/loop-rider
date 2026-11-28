@@ -78,6 +78,8 @@
 
       this.W = 0;
       this.H = 0;
+      /** The size unit (see unitOf in shared.js): the screen width on a phone held upright. */
+      this.U = 0;
       this.initialized = false;
 
       // Game state
@@ -182,8 +184,9 @@
       const sizeChanged = width !== this.W || height !== this.H;
       this.W = width;
       this.H = height;
+      this.U = unitOf(width, height);
       if (!this.initialized || sizeChanged) {
-        this.scenery.resize(this.W, this.H);
+        this.scenery.resize(this.W, this.H, this.U);
         this.reset();
       }
       this.initialized = true;
@@ -213,7 +216,7 @@
     // ---------------------------------------------------------------- game logic
 
     reset() {
-      const W = this.W, H = this.H;
+      const W = this.W, H = this.H, U = this.U;
       this.state = READY;
       this.stateTime = 0;
       this.score = 0;
@@ -223,24 +226,25 @@
       this.wavePhase = 0;
       this.waveCenter = H * 0.5;
       // Wide, chunky hoop seen at an angle.
-      this.rx = W * 0.145;
-      this.ry = W * 0.218;
-      this.thick = W * 0.051;
-      this.hoopX = W * 0.32;
+      this.rx = U * 0.145;
+      this.ry = U * 0.218;
+      this.thick = U * 0.051;
+      // On a wide screen the ring stays near the left, where a phone would have it.
+      this.hoopX = Math.min(W * 0.32, U * 0.7);
       this.hoopY = H * 0.5;
       this.hoopVy = 0;
       this.gravity = H * 1.4;
       this.jumpV = -H * 0.28;
       this.camX = 0;
-      this.speed = W * 0.42;
-      this.seg = W * 0.2;
+      this.speed = U * 0.42;
+      this.seg = U * 0.2;
       this.flatLeft = 7;
       this.wire.length = 0;
       this.shards.length = 0;
       this.bits.length = 0;
       this.shake = 0;
       this.scorePop = 0;
-      this.wirePaint.setStrokeWidth(W * (this.space ? 0.014 : 0.026));
+      this.wirePaint.setStrokeWidth(U * (this.space ? 0.014 : 0.026));
 
       this.wire.push([-this.seg * 2, H * 0.5, 1]);
       this.wire.push([-this.seg, H * 0.5, 1]);
@@ -304,7 +308,7 @@
     }
 
     update(dt) {
-      const W = this.W, H = this.H;
+      const U = this.U, H = this.H;
       this.time += dt;
       this.stateTime += dt;
       this.scenery.update(dt, this.state === PLAYING ? this.speed : 0);
@@ -316,7 +320,7 @@
         if (!this.sounds.isMuted()) this.sounds.best();
         tap = false;
       }
-      if (tap && (this.state === READY || this.state === DEAD) && Ui.onWorldsButton(this.tapX, this.tapY, W)) {
+      if (tap && (this.state === READY || this.state === DEAD) && Ui.onWorldsButton(this.tapX, this.tapY, U)) {
         tap = false;
         if (!this.exiting) {
           this.exiting = true;
@@ -343,7 +347,7 @@
           }
           this.hoopVy += this.gravity * dt;
           this.hoopY += this.hoopVy * dt;
-          this.speed = W * (0.40 + 0.0025 * Math.min(this.score, 80)
+          this.speed = U * (0.40 + 0.0025 * Math.min(this.score, 80)
             + 0.005 * Math.max(0, Math.min(this.score - 80, 70)));
           this.camX += this.speed * dt;
           this.extendWire();
@@ -390,7 +394,7 @@
         if (kind === POWDER) {
           // Light powder: slows in the air and drifts down, spreading a little.
           b[2] *= Math.exp(-dt * 2);
-          b[3] = Math.min(b[3] + H * 0.3 * dt, W * 0.12);
+          b[3] = Math.min(b[3] + H * 0.3 * dt, U * 0.12);
           b[6] += this.thick * 0.12 * dt;
         } else {
           b[3] += H * (kind === CLUMP ? 1.3 : 1.1) * dt;
@@ -411,7 +415,7 @@
         p[0] += dt;
         if (p[0] > PULSE_TIME || this.state === DEAD) pulses.splice(i, 1);
       }
-      this.shake = Math.max(0, this.shake - W * 0.1 * dt);
+      this.shake = Math.max(0, this.shake - U * 0.1 * dt);
       this.flash = Math.max(0, this.flash - dt * 3);
       this.scorePop = Math.max(0, this.scorePop - dt * 5);
     }
@@ -421,7 +425,7 @@
      * powder and a clump or two), or, when it's wet, a few drops of water. Not too much.
      */
     shakeOff() {
-      const W = this.W, rnd = this.rnd;
+      const U = this.U, rnd = this.rnd;
       const hoopX = this.hoopX, hoopY = this.hoopY, rx = this.rx, ry = this.ry, thick = this.thick;
       this.shakeTime = this.time;
       if (this.bits.length > 80) return;
@@ -430,13 +434,13 @@
       for (let i = 0; i < powder; i++) {
         const th = (rnd.nextFloat() - 0.5) * 1.7 - Math.PI / 2;
         this.bits.push([hoopX + rx * Math.cos(th), hoopY + ry * Math.sin(th) - thick * 0.25,
-          (rnd.nextFloat() - 0.5) * W * 0.3, -W * (0.04 + rnd.nextFloat() * 0.14),
+          (rnd.nextFloat() - 0.5) * U * 0.3, -U * (0.04 + rnd.nextFloat() * 0.14),
           1.1, 1.1, thick * (0.1 + rnd.nextFloat() * 0.13), POWDER]);
       }
       for (let i = 0; i < clumps; i++) {
         const th = (rnd.nextFloat() - 0.5) * 1.4 - Math.PI / 2;
         this.bits.push([hoopX + rx * 1.05 * Math.cos(th), hoopY + ry * Math.sin(th),
-          (rnd.nextFloat() - 0.5) * W * 0.2, -W * (0.04 + rnd.nextFloat() * 0.08),
+          (rnd.nextFloat() - 0.5) * U * 0.2, -U * (0.04 + rnd.nextFloat() * 0.08),
           1, 1, thick * (0.13 + rnd.nextFloat() * 0.1), CLUMP]);
       }
       const spray = Math.round(12 * wet), drips = Math.round(4 * wet);
@@ -444,14 +448,14 @@
         const th = rnd.nextFloat() * Math.PI * 2;
         const cs = Math.cos(th), sn = Math.sin(th);
         this.bits.push([hoopX + rx * cs, hoopY + ry * sn,
-          cs * W * (0.2 + rnd.nextFloat() * 0.3), sn * W * 0.25 - W * 0.2,
-          0.7, 0.7, W * (0.006 + rnd.nextFloat() * 0.005), DROP]);
+          cs * U * (0.2 + rnd.nextFloat() * 0.3), sn * U * 0.25 - U * 0.2,
+          0.7, 0.7, U * (0.006 + rnd.nextFloat() * 0.005), DROP]);
       }
       for (let i = 0; i < drips; i++) {
         const th = Math.PI / 2 + (rnd.nextFloat() - 0.5) * 2;
         this.bits.push([hoopX + rx * Math.cos(th), hoopY + ry * Math.sin(th),
-          (rnd.nextFloat() - 0.5) * W * 0.04, W * rnd.nextFloat() * 0.08,
-          0.8, 0.8, W * (0.007 + rnd.nextFloat() * 0.005), DROP]);
+          (rnd.nextFloat() - 0.5) * U * 0.04, U * rnd.nextFloat() * 0.08,
+          0.8, 0.8, U * (0.007 + rnd.nextFloat() * 0.005), DROP]);
       }
     }
 
@@ -469,18 +473,18 @@
     }
 
     die() {
-      const W = this.W, rnd = this.rnd;
+      const U = this.U, rnd = this.rnd;
       this.setState(DEAD);
-      this.shake = W * 0.035;
+      this.shake = U * 0.035;
       this.flash = 1;
       this.sounds.crash();
       post(() => haptic());
       for (let i = 0; i < 26; i++) {
         const a = rnd.nextDouble() * Math.PI * 2;
-        const v = W * (0.25 + rnd.nextFloat() * 0.55);
+        const v = U * (0.25 + rnd.nextFloat() * 0.55);
         const px = this.hoopX + Math.cos(a) * (this.rx - this.thick * 0.5);
         const py = this.hoopY + Math.sin(a) * (this.ry - this.thick * 0.5);
-        this.shards.push([px, py, Math.cos(a) * v, Math.sin(a) * v - W * 0.35,
+        this.shards.push([px, py, Math.cos(a) * v, Math.sin(a) * v - U * 0.35,
           0.9 + rnd.nextFloat() * 0.5, rnd.nextFloat() * 360, (rnd.nextFloat() * 2 - 1) * 540,
           this.thick * (0.5 + rnd.nextFloat() * 0.7)]);
       }
@@ -581,7 +585,8 @@
       // Version 3: a clean, pale starlight rope.
       const W = this.W;
       this.wirePath.reset();
-      const step = W / 72;
+      // Sampled at a phone's spacing, so the rope stays smooth on wide screens too.
+      const step = this.U / 72;
       for (let sx = -step; sx <= W + step; sx += step) {
         const y = this.wireY(this.camX + sx);
         if (sx < 0) this.wirePath.moveTo(sx, y);
@@ -595,12 +600,15 @@
     drawBraidedRope(c) {
       const W = this.W, H = this.H, camX = this.camX;
       const wirePaint = this.wirePaint, wirePath = this.wirePath, fill = this.fill;
+      // Sampled at a phone's spacing, so the rope and its snow stay smooth on wide screens too.
+      const step = this.U / 72;
+      const need = Math.ceil(W / step) + 4;
+      if (this.ropeXs.length < need) { this.ropeXs = new Float32Array(need); this.ropeYs = new Float32Array(need); }
       const ropeXs = this.ropeXs, ropeYs = this.ropeYs;
       const w = wirePaint.getStrokeWidth();
       const rain = this.scenery.rain(), depth = this.scenery.snowDepth(), wet = this.scenery.wetness();
 
       wirePath.reset();
-      const step = W / 72;
       let count = 0;
       for (let sx = -step; sx <= W + step && count < ropeXs.length; sx += step) {
         const y = this.wireY(camX + sx);
@@ -754,7 +762,7 @@
       }
       edgePaint.setColor(Color.WHITE);
       edgePaint.setAlpha(242);
-      edgePaint.setStrokeWidth(Math.max(1.5, this.W * 0.003));
+      edgePaint.setStrokeWidth(Math.max(1.5, this.U * 0.003));
       c.drawPath(edgePath, edgePaint);
 
       // A little snow lying in the bottom of the opening.
@@ -840,7 +848,7 @@
           c.drawCircle(b[0], b[1], r, fill);
           edgePaint.setColor(0xFF3C5578);
           edgePaint.setAlpha(Math.trunc(115 * a));
-          edgePaint.setStrokeWidth(Math.max(1, this.W * 0.0015));
+          edgePaint.setStrokeWidth(Math.max(1, this.U * 0.0015));
           c.drawCircle(b[0], b[1], r, edgePaint);
           fill.setColor(Color.WHITE);
           fill.setAlpha(Math.trunc(255 * a));
@@ -892,7 +900,7 @@
       if (this.pulses.length === 0) return;
       const p = this.pulsePaint;
       const hoopX = this.hoopX, hoopY = this.hoopY, rx = this.rx, ry = this.ry;
-      p.setStrokeWidth(Math.max(2, this.W * 0.005));
+      p.setStrokeWidth(Math.max(2, this.U * 0.005));
       for (const u of this.pulses) {
         const k = u[0] / PULSE_TIME;
         p.setColor(this.ringLeft);
@@ -956,13 +964,13 @@
       const ringLinePaint = this.ringLinePaint;
       ringLinePaint.setStyle(Paint.Style.STROKE);
       ringLinePaint.setColor(this.ringLine);
-      ringLinePaint.setStrokeWidth(Math.max(1.5, this.W * 0.0045));
+      ringLinePaint.setStrokeWidth(Math.max(1.5, this.U * 0.0045));
       c.drawPath(this.outer, ringLinePaint);
       c.drawPath(this.inner, ringLinePaint);
     }
 
     drawHud(c) {
-      const W = this.W, H = this.H;
+      const W = this.W, H = this.H, U = this.U;
       // Web: the whole HUD moves down below the iPhone's notch / status bar (0 elsewhere).
       const top = Safe.top;
       const fadeIn = Math.min(1, this.stateTime / 0.35);
@@ -970,45 +978,45 @@
       const ink = this.scenery.ink(), inkSoft = this.scenery.inkSoft();
 
       if (this.state === PLAYING) {
-        const size = W * 0.2 * (1 + 0.18 * this.scorePop);
+        const size = U * 0.2 * (1 + 0.18 * this.scorePop);
         this.text(c, String(this.score), W / 2, H * 0.17 + top, size, ink, 255, this.thin, 0);
       } else if (this.state === READY) {
-        this.text(c, 'LOOP RIDER', W / 2, H * 0.17 + top, W * 0.105, ink, a, this.medium, 0.12);
+        this.text(c, 'LOOP RIDER', W / 2, H * 0.17 + top, U * 0.105, ink, a, this.medium, 0.12);
         const pulse = 0.55 + 0.45 * Math.sin(this.time * 4);
-        this.text(c, 'TAP TO HOP', W / 2, H * 0.235 + top, W * 0.05, inkSoft, Math.trunc(a * pulse), this.medium, 0.3);
-        this.text(c, 'BEST  ' + this.best, W / 2, H * 0.3 + top, W * 0.05, ink, a, this.medium, 0.2);
+        this.text(c, 'TAP TO HOP', W / 2, H * 0.235 + top, U * 0.05, inkSoft, Math.trunc(a * pulse), this.medium, 0.3);
+        this.text(c, 'BEST  ' + this.best, W / 2, H * 0.3 + top, U * 0.05, ink, a, this.medium, 0.2);
       } else {
-        this.text(c, 'SCORE', W / 2, H * 0.14 + top, W * 0.04, inkSoft, a, this.medium, 0.3);
-        this.text(c, String(this.score), W / 2, H * 0.255 + top, W * 0.26, ink, a, this.thin, 0);
+        this.text(c, 'SCORE', W / 2, H * 0.14 + top, U * 0.04, inkSoft, a, this.medium, 0.3);
+        this.text(c, String(this.score), W / 2, H * 0.255 + top, U * 0.26, ink, a, this.thin, 0);
         if (this.newBest) {
-          this.text(c, 'NEW BEST!', W / 2, H * 0.315 + top, W * 0.05, this.newBestColor, a, this.medium, 0.2);
+          this.text(c, 'NEW BEST!', W / 2, H * 0.315 + top, U * 0.05, this.newBestColor, a, this.medium, 0.2);
         } else {
-          this.text(c, 'BEST  ' + this.best, W / 2, H * 0.315 + top, W * 0.045, inkSoft, a, this.medium, 0.2);
+          this.text(c, 'BEST  ' + this.best, W / 2, H * 0.315 + top, U * 0.045, inkSoft, a, this.medium, 0.2);
         }
         if (this.stateTime > 0.7) {
           const pulse = 0.55 + 0.45 * Math.sin(this.time * 4);
-          this.text(c, 'TAP TO RETRY', W / 2, H * 0.4 + top, W * 0.05, ink, Math.trunc(255 * pulse), this.medium, 0.3);
+          this.text(c, 'TAP TO RETRY', W / 2, H * 0.4 + top, U * 0.05, ink, Math.trunc(255 * pulse), this.medium, 0.3);
         }
       }
       if (this.state !== PLAYING) {
         this.drawMuteButton(c, a);
-        Ui.drawWorldsButton(c, this.fill, this.oval, W, inkSoft, a);
+        Ui.drawWorldsButton(c, this.fill, this.oval, U, inkSoft, a);
       }
     }
 
     // Mute button in the top-right corner of the menu screens (kept clear of the notch on the web).
-    muteCx() { return this.W - this.W * 0.1 - Safe.right; }
-    muteCy() { return this.W * 0.1 + Safe.top; }
+    muteCx() { return this.W - this.U * 0.1 - Safe.right; }
+    muteCy() { return this.U * 0.1 + Safe.top; }
 
     onMuteButton(x, y) {
-      const r = this.W * 0.09;
+      const r = this.U * 0.09;
       const dx = x - this.muteCx(), dy = y - this.muteCy();
       return dx * dx + dy * dy <= r * r;
     }
 
     /** A simple speaker icon: body + cone, with sound waves, or a cross when muted. */
     drawMuteButton(c, alpha) {
-      const cx = this.muteCx(), cy = this.muteCy(), u = this.W * 0.012;
+      const cx = this.muteCx(), cy = this.muteCy(), u = this.U * 0.012;
       const fill = this.fill, oval = this.oval;
       fill.setColor(this.scenery.inkSoft());
       fill.setAlpha(alpha);

@@ -4,13 +4,17 @@
 // an occasional shooting star and, only now and then, a far-away star that explodes: it
 // brightens, flashes, and leaves a small coloured cloud that slowly fades. The sky stays
 // empty almost all the time.
+//
+// Sizes, lengths and speeds follow the screen's size unit U (see unitOf in shared.js), which is
+// the width on a phone: a wide screen shows more stars rather than bigger ones. Positions across
+// the screen follow the width W.
 (() => {
   'use strict';
 
   const SKY_TOP = 0xFF0B1033, SKY_BOT = 0xFF1E2A66;
   const INK = 0xFFFFFFFF, INK_SOFT = 0xFFA9B4D6;
 
-  /** Star layers, far to near: count, size (× W), drift speed (× W per second), brightness. */
+  /** Star layers, far to near: count (on a phone), size (× U), drift speed (× U per second), brightness. */
   const COUNT = [110, 55, 18];
   const SIZE = [0.0017, 0.003, 0.0047];
   const DRIFT = [0.006, 0.014, 0.028];
@@ -37,6 +41,21 @@
 
   function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
+  /** A star: {x 0..1, y 0..1, size factor, phase}. */
+  function placeStar(s, rnd) {
+    s[0] = rnd.nextFloat();
+    s[1] = rnd.nextFloat();
+    s[2] = 0.6 + rnd.nextFloat() * 0.6;
+    s[3] = rnd.nextFloat() * 6.28;
+  }
+
+  /** Extra stars of layer l for a screen wider than a phone, always the same ones. */
+  function moreStars(n, l) {
+    const rnd = new JRandom(101 + l), a = floats(n, 4);
+    for (const s of a) placeStar(s, rnd);
+    return a;
+  }
+
   class SpaceScenery extends Scenery {
     constructor() {
       super();
@@ -50,6 +69,7 @@
 
       this.W = 1;
       this.H = 1;
+      this.U = 1;   // the size unit, see resize
       this.sky = null;
       this.time = 0;
       this.nextShot = 1.5;
@@ -71,13 +91,9 @@
       this.tail.setStrokeCap(Paint.Cap.ROUND);
       for (let l = 0; l < 3; l++) {
         this.stars[l] = floats(COUNT[l], 4);
-        for (const s of this.stars[l]) {
-          s[0] = rnd.nextFloat();
-          s[1] = rnd.nextFloat();
-          s[2] = 0.6 + rnd.nextFloat() * 0.6;
-          s[3] = rnd.nextFloat() * 6.28;
-        }
+        for (const s of this.stars[l]) placeStar(s, rnd);
       }
+      this.phoneStars = this.stars.slice();
       for (const s of this.shots) s[5] = -1;
 
       // Light that adds up like real light, from unit-sized gradients drawn scaled.
@@ -93,10 +109,22 @@
       this.nextNova = 20 + rnd.nextFloat() * 10;
     }
 
-    resize(w, h) {
+    /**
+     * @param unit the size unit (unitOf(w, h) in the game); the menu's card previews leave it out,
+     *     and then it is the width, as on a phone.
+     */
+    resize(w, h, unit = w) {
       this.W = Math.max(1, Math.trunc(w));   // ints, like the Java fields
       this.H = Math.max(1, Math.trunc(h));
+      this.U = Math.max(1, Math.min(this.W, unit));
       this.sky = new LinearGradient(0, 0, 0, this.H, SKY_TOP, SKY_BOT, Shader.TileMode.CLAMP);
+      // A screen wider than a phone gets more stars, as dense as on a phone. The extra ones come
+      // from their own random numbers, so they never change the rest of the sky.
+      for (let l = 0; l < 3; l++) {
+        const n = Math.max(COUNT[l], Math.round(COUNT[l] * this.W / this.U));
+        if (this.stars[l].length === n) continue;
+        this.stars[l] = n === COUNT[l] ? this.phoneStars[l] : this.phoneStars[l].concat(moreStars(n - COUNT[l], l));
+      }
     }
 
     // ---------------------------------------------------------------- getters for the game
@@ -112,9 +140,10 @@
     /** @param scroll how fast the game world moves, in pixels per second */
     update(dt, scroll) {
       const W = this.W, rnd = this.rnd;
+      const u = this.U / W;   // DRIFT is in units per second, the offsets in widths
       this.time += dt;
       for (let l = 0; l < 3; l++) {
-        this.offset[l] = (this.offset[l] + (DRIFT[l] + PARALLAX[l] * scroll / W) * dt) % 1;
+        this.offset[l] = (this.offset[l] + (DRIFT[l] * u + PARALLAX[l] * scroll / W) * dt) % 1;
       }
 
       this.nextShot -= dt;
@@ -124,8 +153,8 @@
           s[0] = 0.35 + rnd.nextFloat() * 0.75;      // start x (× W)
           s[1] = rnd.nextFloat() * 0.42;             // start y (× H)
           s[2] = 0.42 + rnd.nextFloat() * 0.25;      // angle below horizontal, going left
-          s[3] = 1.15 + rnd.nextFloat() * 0.6;       // speed (× W per second)
-          s[4] = 0.2 + rnd.nextFloat() * 0.16;       // tail length (× W)
+          s[3] = 1.15 + rnd.nextFloat() * 0.6;       // speed (× U per second)
+          s[4] = 0.2 + rnd.nextFloat() * 0.16;       // tail length (× U)
           s[5] = 0;
           s[6] = 0.9 + rnd.nextFloat() * 0.6;        // lifetime in seconds
           break;
@@ -154,7 +183,7 @@
         }
       } else {
         this.novaAge += dt;
-        this.novaX -= (DRIFT[0] + PARALLAX[0] * scroll / W) * dt;   // it drifts with the far stars
+        this.novaX -= (DRIFT[0] * u + PARALLAX[0] * scroll / W) * dt;   // it drifts with the far stars
         if (this.novaAge >= NOVA_TIME) {
           this.novaAge = -1;
           this.nextNova = 30 + rnd.nextFloat() * 15;
@@ -172,7 +201,7 @@
 
       paint.setColor(0xFFFFFFFF);
       for (let l = 0; l < 3; l++) {
-        const base = SIZE[l] * W;
+        const base = SIZE[l] * this.U;
         for (const s of this.stars[l]) {
           const x = ((s[0] - this.offset[l]) % 1 + 1) % 1 * W;
           const tw = 0.55 + 0.45 * Math.sin(this.time * 1.3 + s[3]);
@@ -189,28 +218,28 @@
     /** A far star explodes: it shines, flashes with a cross of light, and leaves a fading cloud. */
     drawNova(c) {
       if (this.novaAge < 0) return;
-      const W = this.W, H = this.H;
+      const W = this.W, H = this.H, U = this.U;
       const k = this.novaAge;
       const ea = Math.min(clamp(k / 0.8), clamp((NOVA_TIME - k) / 1.2));
       const x = this.novaX * W, y = this.novaY * H, d = k - NOVA_BURST;
       if (d < 0) {
         const b = clamp(1 + d);   // it brightens in the last second before bursting
-        this.glow(c, this.novaBlue, x, y, W * (0.012 + 0.03 * b), 0.5 * ea);
-        this.dot(c, x, y, Math.max(1, W * 0.003), 0xFFFFFFFF, ea);
+        this.glow(c, this.novaBlue, x, y, U * (0.012 + 0.03 * b), 0.5 * ea);
+        this.dot(c, x, y, Math.max(1, U * 0.003), 0xFFFFFFFF, ea);
         return;
       }
       if (d < 1) {
-        this.glow(c, this.novaWhite, x, y, W * (0.04 + 0.16 * d), 0.8 * (1 - d) * ea);
-        this.drawSpikes(c, x, y, W * 0.12 * (1 - d), 0.8 * (1 - d) * ea);
+        this.glow(c, this.novaWhite, x, y, U * (0.04 + 0.16 * d), 0.8 * (1 - d) * ea);
+        this.drawSpikes(c, x, y, U * 0.12 * (1 - d), 0.8 * (1 - d) * ea);
       }
-      const r = W * (0.015 + 0.07 * (1 - Math.exp(-d * 0.5)));
+      const r = U * (0.015 + 0.07 * (1 - Math.exp(-d * 0.5)));
       const fa = clamp(1 - (d - 1) / 6) * clamp(d / 0.5) * ea;
       for (const p of this.novaPuffs) {
         const rr = r * (0.85 + p[1] * 0.3);
         this.glow(c, this.novaShade[Math.trunc(p[3])], x + Math.cos(p[0]) * rr,
           y + Math.sin(p[0]) * rr * 0.9, r * p[2], 0.14 * fa);
       }
-      this.dot(c, x, y, Math.max(1, W * 0.003), 0xFFD2E6FF, 0.5 * fa);
+      this.dot(c, x, y, Math.max(1, U * 0.003), 0xFFD2E6FF, 0.5 * fa);
     }
 
     glow(c, shade, x, y, r, a) {
@@ -229,7 +258,7 @@
       const spike = this.spike;
       spike.setShader(this.novaSpike);
       spike.setAlpha(Math.trunc(255 * Math.min(1, a)));
-      spike.setStrokeWidth(Math.max(1, this.W * 0.0033));
+      spike.setStrokeWidth(Math.max(1, this.U * 0.0033));
       for (let i = 0; i < 2; i++) {
         c.save();
         c.translate(x, y);
@@ -250,25 +279,25 @@
     }
 
     drawShot(c, s) {
-      const paint = this.paint, tail = this.tail, W = this.W, H = this.H;
+      const paint = this.paint, tail = this.tail, W = this.W, H = this.H, U = this.U;
       const p = s[5] / s[6];
       const fade = Math.sin(p * Math.PI);
-      const d = s[3] * W * s[5];
+      const d = s[3] * U * s[5];
       const cos = Math.cos(s[2]), sin = Math.sin(s[2]);
       const hx = s[0] * W - cos * d, hy = s[1] * H + sin * d;
-      const tx = hx + cos * s[4] * W, ty = hy - sin * s[4] * W;
+      const tx = hx + cos * s[4] * U, ty = hy - sin * s[4] * U;
       const a = Math.trunc(255 * fade);
       tail.setShader(new LinearGradient(hx, hy, tx, ty,
         [(a << 24) | 0xFFFFFF, (Math.trunc(a * 0.5) << 24) | 0xC8E1FF, 0x00C8E1FF],
         [0, 0.3, 1], Shader.TileMode.CLAMP));
-      tail.setStrokeWidth(Math.max(2, W * 0.006));
+      tail.setStrokeWidth(Math.max(2, U * 0.006));
       c.drawLine(hx, hy, tx, ty, tail);
       tail.setShader(null);
       paint.setColor(0xFFFFFFFF);
       paint.setAlpha(a);
-      c.drawCircle(hx, hy, W * 0.005, paint);
+      c.drawCircle(hx, hy, U * 0.005, paint);
       paint.setAlpha(Math.trunc(a * 0.25));
-      c.drawCircle(hx, hy, W * 0.014, paint);
+      c.drawCircle(hx, hy, U * 0.014, paint);
       paint.setAlpha(255);
     }
 

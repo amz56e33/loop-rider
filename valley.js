@@ -8,6 +8,10 @@
 //
 // Time of day and weather follow a fixed cycle of scenes that blend into each other slowly.
 //
+// Sizes, spacings and speeds follow the screen's size unit U (see unitOf in shared.js), which is
+// the width on a phone: a wide screen shows more hills, trees, clouds and stars rather than bigger
+// ones. Positions across the screen (the sun, the moon, where things appear) follow the width W.
+//
 // Note: in Java the fields night, snowDepth, rain and snow sit beside methods of the same names;
 // in JavaScript they would hide the methods, so here they are _night, _snowDepth, rainDrops and
 // snowFlakes.
@@ -68,13 +72,13 @@
   const LAYERS = 4, POINTS = 24;
   const BASE = [0.60, 0.69, 0.80, 0.93];       // × H
   const AMP = [0.20, 0.13, 0.075, 0.05];       // × H
-  const SPACING = [0.21, 0.16, 0.32, 0.45];    // × W
+  const SPACING = [0.21, 0.16, 0.32, 0.45];    // × U
   const PARALLAX = [0.05, 0.12, 0.3, 0.6];
   const SHARP = [true, true, false, false];
-  const TREE = [0, 0.024, 0.055, 0.12];        // tree height × W
+  const TREE = [0, 0.024, 0.055, 0.12];        // tree height × U
   const TREE_COUNT = [0, 60, 72, 36];
   const MIST_ALPHA = [0.26, 0.2, 0.13];
-  /** Grass blade height on the two nearest layers, × W (0 = no grass). */
+  /** Grass blade height on the two nearest layers, × U (0 = no grass). */
   const GRASS = [0, 0, 0.012, 0.022];
   /** Winter colours of the four layers, far to near: by day and at night. */
   const WINTER_DAY = [0xFFC4D6E4, 0xFFD9E5EE, 0xFFEAF1F6, 0xFFF7FAFC];
@@ -82,6 +86,7 @@
 
   // ------------------------------------------------------------------ sky details and weather
 
+  /** How many of each on a phone; a wider screen gets proportionally more (see resize). */
   const STARS = 70, CLOUDS = 6, RAIN_DROPS = 170, SNOW_FLAKES = 180;
 
   /** new float[n][m] */
@@ -107,6 +112,7 @@
       // ---------------------------------------------------------------- state
       this.W = 0;
       this.H = 0;
+      this.U = 0;               // the size unit, see resize
       this.clock = 0;           // seconds of scenery time, drives the scene cycle
       this.time = 0;            // for twinkles, sway and rays
       this.col = new Int32Array(NC);
@@ -158,23 +164,35 @@
           }
         }
       }
-      for (const s of this.stars) {
-        s[0] = rnd.nextFloat();
-        s[1] = rnd.nextFloat() * 0.55;
-        s[2] = 0.5 + rnd.nextFloat();
-        s[3] = rnd.nextFloat() * 6.28;
-      }
+      for (const s of this.stars) placeStar(s, rnd);
+      this.phoneStars = this.stars;
     }
 
-    resize(w, h) {
+    /**
+     * @param unit the size unit (unitOf(w, h) in the game); the menu's card previews leave it out,
+     *     and then it is the width, as on a phone.
+     */
+    resize(w, h, unit = w) {
       this.W = Math.trunc(w);   // ints, like the Java fields
       this.H = Math.trunc(h);
-      const W = this.W, H = this.H;
-      for (let i = 0; i < CLOUDS; i++) {
-        this.clouds[i][0] = this.rnd.nextFloat() * W * 1.4;
-        this.clouds[i][1] = this.cloudY();
-        this.clouds[i][2] = 0.7 + this.rnd.nextFloat() * 0.8;
-        this.clouds[i][3] = 0.6 + this.rnd.nextFloat() * 0.8;
+      this.U = Math.min(this.W, unit);
+      const W = this.W, H = this.H, U = this.U;
+      // A screen wider than a phone gets more stars, clouds, drops and flakes, as dense as on a
+      // phone. The extra stars come from their own random numbers, so they never change the rest.
+      const wide = U > 0 ? W / U : 1;
+      const count = (n) => Math.max(n, Math.round(n * wide));
+      const nStars = count(STARS);
+      if (this.stars.length !== nStars) {
+        this.stars = nStars === STARS ? this.phoneStars : this.phoneStars.concat(moreStars(nStars - STARS));
+      }
+      if (this.clouds.length !== count(CLOUDS)) this.clouds = floats(count(CLOUDS), 4);
+      if (this.rainDrops.length !== count(RAIN_DROPS)) this.rainDrops = floats(count(RAIN_DROPS), 4);
+      if (this.snowFlakes.length !== count(SNOW_FLAKES)) this.snowFlakes = floats(count(SNOW_FLAKES), 5);
+      for (const cl of this.clouds) {
+        cl[0] = this.rnd.nextFloat() * W * 1.4;
+        cl[1] = this.cloudY();
+        cl[2] = 0.7 + this.rnd.nextFloat() * 0.8;
+        cl[3] = 0.6 + this.rnd.nextFloat() * 0.8;
       }
       for (const d of this.rainDrops) this.respawnRain(d, true);
       for (const f of this.snowFlakes) this.respawnSnow(f, true);
@@ -203,7 +221,7 @@
 
     /** @param scroll how fast the game world moves, in pixels per second */
     update(dt, scroll) {
-      const W = this.W, H = this.H, col = this.col, rnd = this.rnd;
+      const W = this.W, H = this.H, U = this.U, col = this.col, rnd = this.rnd;
       this.clock += dt;
       this.time += dt;
 
@@ -256,32 +274,32 @@
 
       // Landscape: each layer slides at its own speed, plus a slow drift on the menus.
       for (let i = 0; i < LAYERS; i++) {
-        const period = POINTS * SPACING[i] * W;
-        this.offset[i] = (this.offset[i] + (scroll + W * 0.05) * PARALLAX[i] * dt) % period;
+        const period = POINTS * SPACING[i] * U;
+        this.offset[i] = (this.offset[i] + (scroll + U * 0.05) * PARALLAX[i] * dt) % period;
       }
 
       for (const c of this.clouds) {
-        c[0] -= (W * 0.012 * c[3] + scroll * 0.03) * dt;
-        if (c[0] < -W * 0.5) {
+        c[0] -= (U * 0.012 * c[3] + scroll * 0.03) * dt;
+        if (c[0] < -U * 0.5) {
           c[0] = W * (1.1 + rnd.nextFloat() * 0.4);
           c[1] = this.cloudY();
         }
       }
 
-      const rainN = Math.round(RAIN_DROPS * rainW);
+      const rainN = Math.round(this.rainDrops.length * rainW);
       for (let i = 0; i < rainN; i++) {
         const d = this.rainDrops[i];
         d[1] += d[3] * dt;
         d[0] -= (d[3] * 0.16 + scroll * 0.4) * dt;
-        if (d[1] - d[2] > H || d[0] < -W * 0.1) this.respawnRain(d, false);
+        if (d[1] - d[2] > H || d[0] < -U * 0.1) this.respawnRain(d, false);
       }
-      const snowN = Math.round(SNOW_FLAKES * snowW);
+      const snowN = Math.round(this.snowFlakes.length * snowW);
       for (let i = 0; i < snowN; i++) {
         const s = this.snowFlakes[i];
-        const depth = s[2] / (W * 0.008);
+        const depth = s[2] / (U * 0.008);
         s[1] += s[3] * dt;
-        s[0] += (Math.sin(this.time * 1.1 + s[4]) * W * 0.04 - scroll * 0.3 * depth) * dt;
-        if (s[1] - s[2] > H || s[0] < -W * 0.05) this.respawnSnow(s, false);
+        s[0] += (Math.sin(this.time * 1.1 + s[4]) * U * 0.04 - scroll * 0.3 * depth) * dt;
+        if (s[1] - s[2] > H || s[0] < -U * 0.05) this.respawnSnow(s, false);
       }
     }
 
@@ -299,9 +317,9 @@
     }
 
     respawnSnow(s, anywhere) {
-      const W = this.W, H = this.H, rnd = this.rnd;
-      s[2] = W * (0.003 + rnd.nextFloat() * rnd.nextFloat() * 0.007);
-      s[3] = H * (0.04 + 0.09 * s[2] / (W * 0.008)) * (0.8 + rnd.nextFloat() * 0.4);
+      const W = this.W, H = this.H, U = this.U, rnd = this.rnd;
+      s[2] = U * (0.003 + rnd.nextFloat() * rnd.nextFloat() * 0.007);
+      s[3] = H * (0.04 + 0.09 * s[2] / (U * 0.008)) * (0.8 + rnd.nextFloat() * 0.4);
       s[0] = rnd.nextFloat() * W * 1.2;
       s[1] = anywhere ? rnd.nextFloat() * H : -s[2] - rnd.nextFloat() * H * 0.1;
       s[4] = rnd.nextFloat() * 6.28;
@@ -335,12 +353,12 @@
 
     /** Falling rain or snow, drawn over the game but under the score. */
     drawWeather(c) {
-      const paint = this.paint, W = this.W;
-      const rainN = Math.round(RAIN_DROPS * this.rainW);
+      const paint = this.paint, U = this.U;
+      const rainN = Math.round(this.rainDrops.length * this.rainW);
       if (rainN > 0) {
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeWidth(Math.max(1.5, W * 0.0028));
+        paint.setStrokeWidth(Math.max(1.5, U * 0.0028));
         paint.setColor(mix(0xFFFFFFFF, 0xFFB8C6D9, this._night));
         paint.setAlpha(Math.trunc(110 * Math.min(1, this.rainW * 1.5)));
         for (let i = 0; i < rainN; i++) {
@@ -349,7 +367,7 @@
         }
         paint.setStyle(Paint.Style.FILL);
       }
-      const snowN = Math.round(SNOW_FLAKES * this.snowW);
+      const snowN = Math.round(this.snowFlakes.length * this.snowW);
       if (snowN > 0) {
         paint.setColor(mix(0xFFFFFFFF, 0xFFDDE4F2, this._night));
         for (let i = 0; i < snowN; i++) {
@@ -366,7 +384,7 @@
       const a = this._night * (1 - this.rainW) * (1 - 0.7 * this.snowW);
       if (a <= 0.01) return;
       paint.setColor(0xFFFFFBEA);
-      const base = W * 0.0035;
+      const base = this.U * 0.0035;
       for (const s of this.stars) {
         const tw = 0.55 + 0.45 * Math.sin(this.time * (1.2 + s[2]) + s[3]);
         paint.setAlpha(Math.trunc(230 * a * tw));
@@ -378,7 +396,7 @@
     drawMoon(c) {
       const paint = this.paint, moonA = this.moonA;
       if (moonA <= 0.01) return;
-      const mx = this.W * 0.78, my = this.H * 0.37, r = this.W * 0.055;
+      const mx = this.W * 0.78, my = this.H * 0.37, r = this.U * 0.055;
       paint.setColor(0xFFF6F1DC);
       paint.setAlpha(Math.trunc(40 * moonA));
       c.drawCircle(mx, my, r * 2.4, paint);
@@ -390,7 +408,7 @@
     }
 
     drawSun(c) {
-      const paint = this.paint, path = this.path, col = this.col, W = this.W, H = this.H;
+      const paint = this.paint, path = this.path, col = this.col, U = this.U, H = this.H;
       const sunX = this.sunX, sunY = this.sunY;
       if (this.sunA <= 0.01) return;
       if (this.sunGlow === null || this.sunKeyX !== sunX || this.sunKeyY !== sunY || this.sunKeyC !== col[SUN]) {
@@ -398,7 +416,7 @@
         this.sunKeyY = sunY;
         this.sunKeyC = col[SUN];
         const sc = col[SUN] & 0x00FFFFFF;
-        this.sunGlow = new RadialGradient(sunX, sunY, W * 0.62,
+        this.sunGlow = new RadialGradient(sunX, sunY, U * 0.62,
           [0xCC000000 | sc, 0x55000000 | sc, 0x00000000 | sc],
           [0, 0.3, 1], Shader.TileMode.CLAMP);
         this.sunRays = new RadialGradient(sunX, sunY, H * 0.95,
@@ -423,17 +441,17 @@
       }
 
       paint.setShader(this.sunGlow);
-      c.drawCircle(sunX, sunY, W * 0.62, paint);
+      c.drawCircle(sunX, sunY, U * 0.62, paint);
       paint.setShader(null);
       paint.setColor(col[SUN]);
       paint.setAlpha(alpha);
-      c.drawCircle(sunX, sunY, W * 0.07, paint);
+      c.drawCircle(sunX, sunY, U * 0.07, paint);
       paint.setAlpha(255);
     }
 
     /** Fluffy white "big sky" clouds with a soft blue-grey shadow on their underside. */
     drawClouds(c) {
-      const paint = this.paint, path = this.path, W = this.W, H = this.H;
+      const paint = this.paint, path = this.path, U = this.U, H = this.H;
       const night = this._night, rainW = this.rainW;
       const top = mix(mix(0xFFFFFFFF, 0xFF6A7DA8, night), mix(0xFF9AA5B2, 0xFF3A4560, night), rainW);
       const under = mix(top, mix(0xFFA9C2DC, 0xFF34446A, night), 0.55);
@@ -442,7 +460,7 @@
         paint.setColor(pass === 0 ? under : top);
         paint.setAlpha(Math.trunc(255 * a));
         for (const cl of this.clouds) {
-          const x = cl[0], y = cl[1] * H, s = W * 0.075 * cl[2];
+          const x = cl[0], y = cl[1] * H, s = U * 0.075 * cl[2];
           const dy = pass === 0 ? s * 0.16 : 0, dx = pass === 0 ? 0 : -s * 0.05;
           path.reset();
           path.addCircle(x + dx, y + dy, s, Path.Direction.CW);
@@ -461,7 +479,7 @@
 
     /** Height of a layer's ridge at screen x. */
     ridge(i, sx) {
-      const sp = SPACING[i] * this.W;
+      const sp = SPACING[i] * this.U;
       let u = (this.offset[i] + sx) / sp;
       u = ((u % POINTS) + POINTS) % POINTS;
       const k = Math.trunc(u);
@@ -473,8 +491,8 @@
 
     drawLayer(c, i) {
       const paint = this.paint, path = this.path, path2 = this.path2, col = this.col;
-      const W = this.W, H = this.H, snowW = this.snowW;
-      const sp = SPACING[i] * W;
+      const W = this.W, H = this.H, U = this.U, snowW = this.snowW;
+      const sp = SPACING[i] * U;
       path.reset();
       path.moveTo(-2, H + 2);
       if (SHARP[i]) {
@@ -486,7 +504,8 @@
           path.lineTo(x, H * (BASE[i] - AMP[i] * h));
         }
       } else {
-        const step = f32(W / 40), end = f32(W + step);
+        // Samples as far apart as on a phone, so the hills stay as smooth on a wide screen.
+        const step = f32(U / 40), end = f32(W + step);
         for (let x = -step; x <= end; x = f32(x + step)) path.lineTo(x, this.ridge(i, x));
       }
       path.lineTo(W + 2, H + 2);
@@ -510,10 +529,11 @@
         const period = POINTS * sp;
         for (const t of this.trees[i]) {
           if (t[2] === 1) continue;   // round trees are drawn separately
-          const size = TREE[i] * W * t[1];
+          const size = TREE[i] * U * t[1];
           let x = ((t[0] * sp - this.offset[i]) % period + period) % period;
-          for (let r = 0; r < 2; r++, x -= period) {
-            if (x < -size || x > W + size) continue;
+          while (x + period <= W + size) x += period;   // a very wide screen can show it twice
+          for (; x >= -size; x -= period) {
+            if (x > W + size) continue;
             const base = this.ridge(i, x) + size * 0.12;
             path.moveTo(x, base - size);
             path.lineTo(x + size * 0.2, base);
@@ -555,17 +575,18 @@
 
     /** Round, leafy trees: a short trunk and a few overlapping crowns with a sunlit top. */
     drawRoundTrees(c, i, sp) {
-      const paint = this.paint, path2 = this.path2, W = this.W, snowW = this.snowW;
+      const paint = this.paint, path2 = this.path2, W = this.W, U = this.U, snowW = this.snowW;
       const base = this.col[L0 + i];
       const trunk = mix(shade(base, 0.68), this.trunkC, snowW), crown = mix(shade(base, 0.86), this.crownC, snowW);
       const light = shade(base, 1.1);
       const period = POINTS * sp;
       for (const t of this.trees[i]) {
         if (t[2] === 0) continue;
-        const size = TREE[i] * W * t[1] * 0.95;
+        const size = TREE[i] * U * t[1] * 0.95;
         let x = ((t[0] * sp - this.offset[i]) % period + period) % period;
-        for (let r = 0; r < 2; r++, x -= period) {
-          if (x < -size || x > W + size) continue;
+        while (x + period <= W + size) x += period;   // a very wide screen can show it twice
+        for (; x >= -size; x -= period) {
+          if (x > W + size) continue;
           const b = this.ridge(i, x) + size * 0.1;
           paint.setColor(trunk);
           c.drawRect(x - size * 0.05, b - size * 0.55, x + size * 0.05, b, paint);
@@ -644,7 +665,7 @@
 
     /** Snow on a hill: shading that deepens downhill, soft drifts and a shadow under the crest. */
     drawSnowyHill(c, i) {
-      const paint = this.paint, path = this.path, path2 = this.path2, W = this.W, H = this.H;
+      const paint = this.paint, path = this.path, path2 = this.path2, W = this.W, H = this.H, U = this.U;
       const a = Math.trunc(255 * this.snowW);
       if (i >= 2) {
         paint.setShader(this.snowShade[i]);
@@ -654,24 +675,24 @@
       }
       paint.setStyle(Paint.Style.STROKE);
       paint.setStrokeCap(Paint.Cap.ROUND);
-      const step = f32(W / 40), end = f32(W + step);
+      const step = f32(U / 40), end = f32(W + step);
       if (i >= 2) {
         // Two gentle drifts across the slope, each a soft shadow with a bright edge above.
-        const period = POINTS * SPACING[i] * W;
-        const waves = Math.round(period / W * 1.3) * 6.2832 / period;
+        const period = POINTS * SPACING[i] * U;
+        const waves = Math.round(period / U * 1.3) * 6.2832 / period;
         for (let q = 0; q < 2; q++) {
           const dd = H * (q === 0 ? 0.02 : 0.045) * (i === 3 ? 1.2 : 1);
           for (let pass = 0; pass < 2; pass++) {
             path2.reset();
             for (let x = -step; x <= end; x = f32(x + step)) {
               const y = this.ridge(i, x) + dd + Math.sin((x + this.offset[i]) * waves + q * 2 + i) * H * 0.007
-                - (pass === 1 ? W * 0.004 : 0);
+                - (pass === 1 ? U * 0.004 : 0);
               if (x < 0) path2.moveTo(x, y);
               else path2.lineTo(x, y);
             }
             paint.setColor(pass === 1 ? 0xFFFFFFFF : this.shadowC);
             paint.setAlpha(Math.trunc(a * (pass === 1 ? 0.7 : 0.22)));
-            paint.setStrokeWidth(W * (pass === 1 ? 0.003 : 0.007));
+            paint.setStrokeWidth(U * (pass === 1 ? 0.003 : 0.007));
             c.drawPath(path2, paint);
           }
         }
@@ -679,13 +700,13 @@
       // A soft shadow just under the crest.
       path2.reset();
       for (let x = -step; x <= end; x = f32(x + step)) {
-        const y = this.ridge(i, x) + W * 0.006;
+        const y = this.ridge(i, x) + U * 0.006;
         if (x < 0) path2.moveTo(x, y);
         else path2.lineTo(x, y);
       }
       paint.setColor(this.shadowC);
       paint.setAlpha(Math.trunc(a * 0.28));
-      paint.setStrokeWidth(W * 0.008);
+      paint.setStrokeWidth(U * 0.008);
       c.drawPath(path2, paint);
       paint.setStyle(Paint.Style.FILL);
       paint.setAlpha(255);
@@ -693,10 +714,10 @@
 
     /** Grass blades along the ridge, swaying gently in the wind; they scroll with their hill. */
     drawGrass(c, i) {
-      const paint = this.paint, path = this.path, W = this.W;
+      const paint = this.paint, path = this.path, W = this.W, U = this.U;
       if (this.snowW > 0.99) return;   // all under the snow
-      const gap = W * (i === 3 ? 0.0065 : 0.009);
-      const hMax = GRASS[i] * W;
+      const gap = U * (i === 3 ? 0.0065 : 0.009);
+      const hMax = GRASS[i] * U;
       const k0 = Math.floor(this.offset[i] / gap) - 1;
       const k1 = Math.ceil((this.offset[i] + W) / gap) + 1;
       path.reset();
@@ -711,7 +732,7 @@
       }
       paint.setStyle(Paint.Style.STROKE);
       paint.setStrokeCap(Paint.Cap.ROUND);
-      paint.setStrokeWidth(Math.max(1.5, W * (i === 3 ? 0.0036 : 0.0026)));
+      paint.setStrokeWidth(Math.max(1.5, U * (i === 3 ? 0.0036 : 0.0026)));
       paint.setColor(shade(this.col[L0 + i], 1.13));
       paint.setAlpha(Math.trunc(255 * (1 - this.snowW)));
       c.drawPath(path, paint);
@@ -734,6 +755,21 @@
       c.drawRect(0, H * (BASE[i] - AMP[i] * 0.55), this.W, H, paint);
       paint.setShader(null);
     }
+  }
+
+  /** A star of the night sky: {x, y (fractions of the screen), size, phase}. */
+  function placeStar(s, rnd) {
+    s[0] = rnd.nextFloat();
+    s[1] = rnd.nextFloat() * 0.55;
+    s[2] = 0.5 + rnd.nextFloat();
+    s[3] = rnd.nextFloat() * 6.28;
+  }
+
+  /** Extra stars for a screen wider than a phone, always the same ones. */
+  function moreStars(n) {
+    const rnd = new JRandom(71), a = floats(n, 4);
+    for (const s of a) placeStar(s, rnd);
+    return a;
   }
 
   function hash(k) {

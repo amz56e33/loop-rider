@@ -23,6 +23,15 @@ class Scenery {
   }
 }
 
+/**
+ * The size unit for any screen: the width a phone held upright would have at this height.
+ * On phones (tall screens) it is simply the width, so they look exactly like the Android app;
+ * on tablets, laptops and wide windows the ring, text and buttons keep a phone's proportions to
+ * the screen's height, and the extra width just shows more of the world.
+ */
+const PHONE_SHAPE = 1.75;   // height / width of the squarest common phone (16:9)
+function unitOf(W, H) { return Math.min(W, H / PHONE_SHAPE); }
+
 /** The three versions of Loop Rider; each keeps its own best score. */
 const Worlds = {
   CLASSIC: 1, VALLEY: 2, SPACE: 3,
@@ -38,15 +47,18 @@ const Worlds = {
   saveBest(world, best) { Prefs.putInt(this.key(world), best); },
 };
 
-/** The "worlds" button in the top-left corner of the game screens: back to the world picker. */
+/**
+ * The "worlds" button in the top-left corner of the game screens: back to the world picker.
+ * U is the screen's size unit (see unitOf).
+ */
 const Ui = {
-  onWorldsButton(x, y, W) {
-    const r = W * 0.09, dx = x - (W * 0.1 + Safe.left), dy = y - (W * 0.1 + Safe.top);
+  onWorldsButton(x, y, U) {
+    const r = U * 0.09, dx = x - (U * 0.1 + Safe.left), dy = y - (U * 0.1 + Safe.top);
     return dx * dx + dy * dy <= r * r;
   },
   /** A small 2 × 2 grid of rounded squares, the same size as the mute button opposite. */
-  drawWorldsButton(c, fill, r, W, color, alpha) {
-    const cx = W * 0.1 + Safe.left, cy = W * 0.1 + Safe.top, u = W * 0.012;
+  drawWorldsButton(c, fill, r, U, color, alpha) {
+    const cx = U * 0.1 + Safe.left, cy = U * 0.1 + Safe.top, u = U * 0.012;
     const s = u * 2.1, gap = u * 0.9;
     fill.setStyle(Paint.Style.FILL);
     fill.setColor(color);

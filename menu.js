@@ -39,7 +39,7 @@
   const ROPE = [CLASSIC_INK, 0xFF8C6B4B, 0xFFE6F2FF];
 
   // Background: a violet night with drifting nebulae and twinkling stars.
-  const NEBULA = [   // x, y (× W, H), radius x, y (× W), phase
+  const NEBULA = [   // x, y (× W, H), radius x (× W), radius y (× U), phase
     [0.18, 0.22, 0.85, 0.7, 0],
     [0.85, 0.55, 0.75, 0.9, 2],
     [0.35, 0.88, 0.9, 0.6, 4]];
@@ -65,6 +65,7 @@
     constructor(intro, lastWorld, muted, onPick) {
       this.laidOut = false;
       this.W = 0; this.H = 0;
+      this.U = 0;   // the size unit (see unitOf): text, strokes and sparkles scale with it
 
       this.magic = null;
       this.magicPlayed = false;
@@ -203,6 +204,7 @@
       if (!this.laidOut || width !== this.W || height !== this.H) {
         this.W = Math.max(1, width);
         this.H = Math.max(1, height);
+        this.U = unitOf(this.W, this.H);
         this.layout();
         this.laidOut = true;
       }
@@ -240,21 +242,21 @@
     // ---------------------------------------------------------------- layout
 
     layout() {
-      const W = this.W, H = this.H;
+      const W = this.W, H = this.H, U = this.U;
       this.skyShader = new LinearGradient(0, 0, 0, H, BG_TOP, BG_BOTTOM, Shader.TileMode.CLAMP);
 
       // The intro lettering: "MADE BY" small and spaced out, "Mirz" big, golden and glowing.
-      this.nameSize = W * 0.34;
+      this.nameSize = U * 0.34;
       this.namePaint.setTextSize(this.nameSize);
       let w = this.namePaint.measureText('Mirz');
-      if (w > W * 0.66) {
-        this.nameSize *= W * 0.66 / w;
+      if (w > U * 0.66) {
+        this.nameSize *= U * 0.66 / w;
         this.namePaint.setTextSize(this.nameSize);
         w = this.namePaint.measureText('Mirz');
       }
       this.nameWidth = w;
       this.shinePaint.setTextSize(this.nameSize);
-      this.byPaint.setTextSize(W * 0.042);
+      this.byPaint.setTextSize(U * 0.042);
       this.nameBaseline = H * 0.47 + this.nameSize * 0.3;
       this.byBaseline = this.nameBaseline - this.nameSize * 0.9;
       this.textCx = W / 2;
@@ -282,7 +284,7 @@
       const top = H * 0.135, bottom = H * 0.915, gap = H * 0.022;
       this.cardH = (bottom - top - 2 * gap) / 3;
       this.cardW = Math.min(W * 0.86, this.cardH * 2.2);
-      this.cardRadius = W * 0.045;
+      this.cardRadius = U * 0.045;
       const left = (W - this.cardW) / 2;
       for (let i = 0; i < 3; i++) {
         const t = top + i * (this.cardH + gap);
@@ -303,7 +305,7 @@
 
     /** Picks where each spark lands: random points inside the lettering. */
     sampleText() {
-      const W = this.W, H = this.H, rnd = this.rnd;
+      const W = this.W, H = this.H, U = this.U, rnd = this.rnd;
       const k = 0.25;
       const bw = Math.max(1, Math.trunc(W * k)), bh = Math.max(1, Math.trunc(H * k));
       // An offscreen canvas stands in for the ALPHA_8 bitmap.
@@ -346,7 +348,8 @@
         const r = R * (0.45 + 0.4 * rnd.nextFloat());
         this.psx[i] = this.textCx + Math.cos(ang) * r;
         this.psy[i] = this.textCy + Math.sin(ang) * r;
-        this.pDelay[i] = GATHER_START + rnd.nextFloat() * 0.5 + (tx / W) * 0.35;
+        // They land left to right: tx across a phone-wide band centred on the screen (0..1).
+        this.pDelay[i] = GATHER_START + rnd.nextFloat() * 0.5 + ((tx - (W - U) / 2) / U) * 0.35;
         this.pDur[i] = 1.05 + rnd.nextFloat() * 0.35;
         this.pSpin[i] = 2.2 + rnd.nextFloat() * 1.6;
         this.pSize[i] = 0.6 + rnd.nextFloat() * 0.8;
@@ -423,7 +426,7 @@
     }
 
     drawSky(c) {
-      const W = this.W, H = this.H, paint = this.paint, time = this.time;
+      const W = this.W, H = this.H, U = this.U, paint = this.paint, time = this.time;
       paint.setShader(this.skyShader);
       c.drawRect(0, 0, W, H, paint);
       for (let i = 0; i < 3; i++) {
@@ -432,7 +435,8 @@
         const y = H * (n[1] + 0.03 * Math.cos(time * 0.09 + n[4]));
         c.save();
         c.translate(x, y);
-        c.scale(W * n[2], W * n[3]);
+        // As wide as the screen, as tall as on a phone of this height.
+        c.scale(W * n[2], U * n[3]);
         paint.setShader(this.nebula[i]);
         c.drawCircle(0, 0, 1, paint);
         c.restore();
@@ -440,7 +444,7 @@
       paint.setShader(null);
 
       paint.setColor(0xFFFFFFFF);
-      const base = W * 0.0028;
+      const base = U * 0.0028;
       for (const s of this.stars) {
         const tw = 0.5 + 0.5 * Math.sin(time * s[4] + s[3]);
         const x = s[0] * W, y = s[1] * H;
@@ -474,7 +478,7 @@
     // ---------------------------------------------------------------- the intro
 
     drawIntro(c) {
-      const W = this.W, paint = this.paint;
+      const U = this.U, paint = this.paint;
       const t = this.introTime;
       const out = 1 - Scenery.smooth((t - FADE_OUT) / (INTRO_END - FADE_OUT));
 
@@ -483,7 +487,7 @@
       // A ring of light blooms out from the name when the sparks land.
       const b = (t - TEXT_IN + 0.05) / 1.0;
       if (b > 0 && b < 1) {
-        const r = W * (0.2 + 0.7 * easeOut(b));
+        const r = U * (0.2 + 0.7 * easeOut(b));
         c.save();
         c.translate(this.textCx, this.textCy);
         c.scale(r, r * 0.8);
@@ -521,7 +525,7 @@
       const fade = 1 - Scenery.smooth((t - TEXT_IN - 0.25) / 0.75);
       if (fade <= 0) return;
       const paint = this.paint, stroke = this.stroke;
-      const base = this.W * 0.0042;
+      const base = this.U * 0.0042;
       stroke.setStrokeWidth(base * 0.9);
       for (let i = 0; i < PARTICLES; i++) {
         let p = (t - this.pDelay[i]) / this.pDur[i];
@@ -606,19 +610,19 @@
     // ---------------------------------------------------------------- the picker
 
     drawPicker(c) {
-      const W = this.W, H = this.H, textPaint = this.textPaint, namePaint = this.namePaint;
+      const W = this.W, H = this.H, U = this.U, textPaint = this.textPaint, namePaint = this.namePaint;
       const inn = Scenery.smooth(this.pickTime / 0.5);
 
       textPaint.setTextAlign(Paint.Align.CENTER);
       textPaint.setTypeface(this.medium);
       textPaint.setLetterSpacing(0.28);
-      textPaint.setTextSize(W * 0.042);
+      textPaint.setTextSize(U * 0.042);
       textPaint.setColor(0xFFE9E1FF);
       textPaint.setAlpha(Math.trunc(235 * inn));
       // Web only: below the iPhone's status bar / notch. Moved down by Safe.top, scaled to keep the
       // title the same share of the way from the status bar to the first card (a full Safe.top
       // would put it on the first card); with no status bar it sits at H * 0.088 as on Android.
-      c.drawText('CHOOSE YOUR WORLD', W / 2 + W * 0.006, H * 0.088 + Safe.top * (1 - 0.088 / 0.135), textPaint);
+      c.drawText('CHOOSE YOUR WORLD', W / 2 + U * 0.006, H * 0.088 + Safe.top * (1 - 0.088 / 0.135), textPaint);
 
       for (let i = 0; i < 3; i++) this.drawCard(c, i);
 
@@ -626,9 +630,9 @@
       textPaint.setTextAlign(Paint.Align.LEFT);
       textPaint.setTypeface(this.light);
       textPaint.setLetterSpacing(0.3);
-      textPaint.setTextSize(W * 0.028);
+      textPaint.setTextSize(U * 0.028);
       const byW = textPaint.measureText('MADE BY ');
-      namePaint.setTextSize(W * 0.062);
+      namePaint.setTextSize(U * 0.062);
       namePaint.setTextAlign(Paint.Align.LEFT);
       namePaint.setShader(null);
       const mirzW = namePaint.measureText('Mirz');
@@ -637,16 +641,16 @@
       textPaint.setAlpha(Math.trunc(170 * inn));
       c.drawText('MADE BY ', x, y, textPaint);
       namePaint.setColor(GOLD);
-      namePaint.setShadowLayer(W * 0.012, 0, 0, Color.argb(Math.trunc(150 * inn), 255, 196, 96));
+      namePaint.setShadowLayer(U * 0.012, 0, 0, Color.argb(Math.trunc(150 * inn), 255, 196, 96));
       namePaint.setAlpha(Math.trunc(255 * inn));
-      c.drawText('Mirz', x + byW, y + W * 0.004, namePaint);
+      c.drawText('Mirz', x + byW, y + U * 0.004, namePaint);
       namePaint.setTextSize(this.nameSize);
       namePaint.setTextAlign(Paint.Align.CENTER);
       namePaint.setShader(this.goldShader);
     }
 
     drawCard(c, i) {
-      const W = this.W, H = this.H, stroke = this.stroke, cardRadius = this.cardRadius;
+      const U = this.U, H = this.H, stroke = this.stroke, cardRadius = this.cardRadius;
       const e = easeOut(Math.max(0, Math.min(1, (this.pickTime - 0.1 - i * 0.1) / 0.55)));
       if (e <= 0) return;
       const r = this.cards[i];
@@ -657,7 +661,7 @@
       c.translate(0, (1 - e) * H * 0.05);
       c.scale(scale, scale, r.centerX(), r.centerY());
       const alpha = Math.trunc(255 * e);
-      const pad = W * 0.03;
+      const pad = U * 0.03;
       if (alpha < 255) c.saveLayerAlpha(r.left - pad, r.top - pad, r.right + pad, r.bottom + pad, alpha);
 
       // The last world played glows softly.
@@ -665,7 +669,7 @@
         const pulse = 0.5 + 0.5 * Math.sin(this.time * 2.4);
         stroke.setColor(GOLD);
         stroke.setAlpha(Math.trunc(40 + 40 * pulse));
-        stroke.setStrokeWidth(W * 0.022);
+        stroke.setStrokeWidth(U * 0.022);
         c.drawRoundRect(r, cardRadius, cardRadius, stroke);
       }
 
@@ -681,7 +685,7 @@
       c.restore();
 
       stroke.setColor(last ? GOLD : 0x30FFFFFF);
-      stroke.setStrokeWidth(last ? W * 0.0065 : W * 0.0025);
+      stroke.setStrokeWidth(last ? U * 0.0065 : U * 0.0025);
       c.drawRoundRect(r, cardRadius, cardRadius, stroke);
 
       if (alpha < 255) c.restore();
@@ -737,7 +741,7 @@
       stroke.setStrokeCap(Paint.Cap.ROUND);
       if (i === 1) {
         stroke.setColor(0x735B4A3A);
-        stroke.setStrokeWidth(Math.max(1.5, this.W * 0.003));
+        stroke.setStrokeWidth(Math.max(1.5, this.U * 0.003));
         oval.inset(-thick / 2, -thick / 2);
         c.drawArc(oval, 90, 180, false, stroke);
       }
@@ -779,7 +783,7 @@
     }
 
     drawCaption(c, i, last) {
-      const W = this.W, cardW = this.cardW, cardH = this.cardH;
+      const U = this.U, cardW = this.cardW, cardH = this.cardH;
       const paint = this.paint, textPaint = this.textPaint, oval = this.oval;
       const classic = i === 0;
       if (!classic) {
@@ -792,26 +796,26 @@
 
       textPaint.setTypeface(this.medium);
       textPaint.setLetterSpacing(0.25);
-      textPaint.setTextSize(Math.min(W * 0.03, cardH * 0.065));
+      textPaint.setTextSize(Math.min(U * 0.03, cardH * 0.065));
       textPaint.setColor(classic ? CLASSIC_INK_SOFT : 0xD9FFFFFF);
       c.drawText(LABEL[i], x, cardH * 0.64, textPaint);
 
       textPaint.setTypeface(this.bold);
       textPaint.setLetterSpacing(0.02);
-      textPaint.setTextSize(Math.min(W * 0.075, cardH * 0.15));
+      textPaint.setTextSize(Math.min(U * 0.075, cardH * 0.15));
       textPaint.setColor(classic ? CLASSIC_INK : 0xFFFFFFFF);
       c.drawText(NAME[i], x, cardH * 0.8, textPaint);
 
       textPaint.setTypeface(this.light);
       textPaint.setLetterSpacing(0.01);
-      textPaint.setTextSize(Math.min(W * 0.033, cardH * 0.07));
+      textPaint.setTextSize(Math.min(U * 0.033, cardH * 0.07));
       textPaint.setColor(classic ? CLASSIC_INK_SOFT : 0xCCFFFFFF);
       c.drawText(SUBTITLE[i], x, cardH * 0.91, textPaint);
 
       if (last) {
         textPaint.setTypeface(this.bold);
         textPaint.setLetterSpacing(0.15);
-        const size = Math.min(W * 0.024, cardH * 0.055);
+        const size = Math.min(U * 0.024, cardH * 0.055);
         textPaint.setTextSize(size);
         const tw = textPaint.measureText('LAST PLAYED');
         const px = cardW * 0.05, py = cardH * 0.08, ph = size * 2;

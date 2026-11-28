@@ -69,6 +69,7 @@
 
       this.W = 0;
       this.H = 0;
+      this.U = 0; // size unit: the width of a phone held upright at this height (see unitOf)
       this.initialized = false;
 
       // Game state
@@ -133,6 +134,7 @@
       const sizeChanged = width !== this.W || height !== this.H;
       this.W = width;
       this.H = height;
+      this.U = unitOf(width, height);
       if (!this.initialized || sizeChanged) this.reset();
       this.initialized = true;
     }
@@ -160,30 +162,30 @@
     // ---------------------------------------------------------------- game logic
 
     reset() {
-      const W = this.W, H = this.H;
+      const W = this.W, H = this.H, U = this.U;
       this.state = READY;
       this.stateTime = 0;
       this.score = 0;
       this.newBest = false;
       this.bestChimed = false;
       // Wide, chunky hoop seen at an angle.
-      this.rx = W * 0.145;
-      this.ry = W * 0.218;
-      this.thick = W * 0.051;
-      this.hoopX = W * 0.32;
+      this.rx = U * 0.145;
+      this.ry = U * 0.218;
+      this.thick = U * 0.051;
+      this.hoopX = Math.min(W * 0.32, U * 0.7); // on very wide screens, not pushed far right
       this.hoopY = H * 0.5;
       this.hoopVy = 0;
       this.gravity = H * 1.4;
       this.jumpV = -H * 0.28;
       this.camX = 0;
-      this.speed = W * 0.42;
-      this.seg = W * 0.2;
+      this.speed = U * 0.42;
+      this.seg = U * 0.2;
       this.flatLeft = 7;
       this.wire.length = 0;
       this.shards.length = 0;
       this.shake = 0;
       this.scorePop = 0;
-      this.wirePaint.setStrokeWidth(W * 0.026);
+      this.wirePaint.setStrokeWidth(U * 0.026);
 
       this.wire.push([-this.seg * 2, H * 0.5, 1]);
       this.wire.push([-this.seg, H * 0.5, 1]);
@@ -237,7 +239,7 @@
     }
 
     update(dt) {
-      const W = this.W, H = this.H;
+      const H = this.H, U = this.U;
       this.time += dt;
       this.stateTime += dt;
       let tap = this.pendingTap;
@@ -248,7 +250,7 @@
         if (!this.sounds.isMuted()) this.sounds.hop();
         tap = false;
       }
-      if (tap && (this.state === READY || this.state === DEAD) && Ui.onWorldsButton(this.tapX, this.tapY, W)) {
+      if (tap && (this.state === READY || this.state === DEAD) && Ui.onWorldsButton(this.tapX, this.tapY, U)) {
         tap = false;
         if (!this.exiting) {
           this.exiting = true;
@@ -273,7 +275,7 @@
           }
           this.hoopVy += this.gravity * dt;
           this.hoopY += this.hoopVy * dt;
-          this.speed = W * (0.42 + 0.012 * Math.min(this.score, 40));
+          this.speed = U * (0.42 + 0.012 * Math.min(this.score, 40));
           this.camX += this.speed * dt;
           this.extendWire();
 
@@ -307,7 +309,7 @@
         s[4] -= dt;
         if (s[4] <= 0) this.shards.splice(i, 1);
       }
-      this.shake = Math.max(0, this.shake - W * 0.1 * dt);
+      this.shake = Math.max(0, this.shake - U * 0.1 * dt);
       this.flash = Math.max(0, this.flash - dt * 3);
       this.scorePop = Math.max(0, this.scorePop - dt * 5);
     }
@@ -326,18 +328,18 @@
     }
 
     die() {
-      const W = this.W, rnd = this.rnd;
+      const U = this.U, rnd = this.rnd;
       this.setState(DEAD);
-      this.shake = W * 0.035;
+      this.shake = U * 0.035;
       this.flash = 1;
       this.sounds.crash();
       post(() => haptic());
       for (let i = 0; i < 26; i++) {
         const a = rnd.nextDouble() * Math.PI * 2;
-        const v = W * (0.25 + rnd.nextFloat() * 0.55);
+        const v = U * (0.25 + rnd.nextFloat() * 0.55);
         const px = this.hoopX + Math.cos(a) * (this.rx - this.thick * 0.5);
         const py = this.hoopY + Math.sin(a) * (this.ry - this.thick * 0.5);
-        this.shards.push([px, py, Math.cos(a) * v, Math.sin(a) * v - W * 0.35,
+        this.shards.push([px, py, Math.cos(a) * v, Math.sin(a) * v - U * 0.35,
           0.9 + rnd.nextFloat() * 0.5, rnd.nextFloat() * 360, (rnd.nextFloat() * 2 - 1) * 540,
           this.thick * (0.5 + rnd.nextFloat() * 0.7)]);
       }
@@ -373,7 +375,8 @@
       // Smooth wire, sampled from the spline used for collisions.
       const wirePath = this.wirePath;
       wirePath.reset();
-      const step = W / 72;
+      // Sampled at a phone's spacing, so the wire stays smooth on wide screens too.
+      const step = this.U / 72;
       for (let sx = -step; sx <= W + step; sx += step) {
         const y = this.wireY(this.camX + sx);
         if (sx < 0) wirePath.moveTo(sx, y);
@@ -456,52 +459,53 @@
     }
 
     drawHud(c) {
-      const W = this.W, H = this.H;
+      const W = this.W, H = this.H, U = this.U;
       const top = Safe.top; // the HUD text at the top stays below the notch / status bar
       const fadeIn = Math.min(1, this.stateTime / 0.35);
       const a = Math.trunc(255 * fadeIn);
 
       if (this.state === PLAYING) {
-        const size = W * 0.2 * (1 + 0.18 * this.scorePop);
+        const size = U * 0.2 * (1 + 0.18 * this.scorePop);
         this.text(c, String(this.score), W / 2, H * 0.17 + top, size, INK, 255, this.thin, 0);
       } else if (this.state === READY) {
-        this.text(c, 'LOOP RIDER', W / 2, H * 0.17 + top, W * 0.105, INK, a, this.medium, 0.12);
+        this.text(c, 'LOOP RIDER', W / 2, H * 0.17 + top, U * 0.105, INK, a, this.medium, 0.12);
         const pulse = 0.55 + 0.45 * Math.sin(this.time * 4);
-        this.text(c, 'TAP TO HOP', W / 2, H * 0.235 + top, W * 0.05, INK_SOFT, Math.trunc(a * pulse), this.medium, 0.3);
-        this.text(c, 'BEST', W / 2, H * 0.79, W * 0.04, INK_SOFT, a, this.medium, 0.3);
-        this.text(c, String(this.best), W / 2, H * 0.865, W * 0.14, INK, a, this.thin, 0);
+        this.text(c, 'TAP TO HOP', W / 2, H * 0.235 + top, U * 0.05, INK_SOFT, Math.trunc(a * pulse), this.medium, 0.3);
+        this.text(c, 'BEST', W / 2, H * 0.79, U * 0.04, INK_SOFT, a, this.medium, 0.3);
+        this.text(c, String(this.best), W / 2, H * 0.865, U * 0.14, INK, a, this.thin, 0);
       } else {
-        this.text(c, 'SCORE', W / 2, H * 0.14 + top, W * 0.04, INK_SOFT, a, this.medium, 0.3);
-        this.text(c, String(this.score), W / 2, H * 0.255 + top, W * 0.26, INK, a, this.thin, 0);
+        this.text(c, 'SCORE', W / 2, H * 0.14 + top, U * 0.04, INK_SOFT, a, this.medium, 0.3);
+        this.text(c, String(this.score), W / 2, H * 0.255 + top, U * 0.26, INK, a, this.thin, 0);
         if (this.newBest) {
-          this.text(c, 'NEW BEST!', W / 2, H * 0.315 + top, W * 0.05, HOOP, a, this.medium, 0.2);
+          this.text(c, 'NEW BEST!', W / 2, H * 0.315 + top, U * 0.05, HOOP, a, this.medium, 0.2);
         } else {
-          this.text(c, 'BEST  ' + this.best, W / 2, H * 0.315 + top, W * 0.045, INK_SOFT, a, this.medium, 0.2);
+          this.text(c, 'BEST  ' + this.best, W / 2, H * 0.315 + top, U * 0.045, INK_SOFT, a, this.medium, 0.2);
         }
         if (this.stateTime > 0.7) {
           const pulse = 0.55 + 0.45 * Math.sin(this.time * 4);
-          this.text(c, 'TAP TO RETRY', W / 2, H * 0.8, W * 0.05, INK, Math.trunc(255 * pulse), this.medium, 0.3);
+          this.text(c, 'TAP TO RETRY', W / 2, H * 0.8, U * 0.05, INK, Math.trunc(255 * pulse), this.medium, 0.3);
         }
       }
       if (this.state !== PLAYING) {
         this.drawMuteButton(c, a);
-        Ui.drawWorldsButton(c, this.fill, this.oval, W, INK_SOFT, a);
+        Ui.drawWorldsButton(c, this.fill, this.oval, U, INK_SOFT, a);
       }
     }
 
-    // Mute button in the top-right corner of the menu screens (kept clear of the notch).
-    muteCx() { return this.W - this.W * 0.1 - Safe.right; }
-    muteCy() { return this.W * 0.1 + Safe.top; }
+    // Mute button in the top-right corner of the menu screens (kept clear of the notch):
+    // sized and inset by the unit U, anchored to the right edge.
+    muteCx() { return this.W - this.U * 0.1 - Safe.right; }
+    muteCy() { return this.U * 0.1 + Safe.top; }
 
     onMuteButton(x, y) {
-      const r = this.W * 0.09;
+      const r = this.U * 0.09;
       const dx = x - this.muteCx(), dy = y - this.muteCy();
       return dx * dx + dy * dy <= r * r;
     }
 
     /** A simple speaker icon: body + cone, with sound waves, or a cross when muted. */
     drawMuteButton(c, alpha) {
-      const cx = this.muteCx(), cy = this.muteCy(), u = this.W * 0.012;
+      const cx = this.muteCx(), cy = this.muteCy(), u = this.U * 0.012;
       const fill = this.fill, oval = this.oval;
       fill.setColor(INK_SOFT);
       fill.setAlpha(alpha);
