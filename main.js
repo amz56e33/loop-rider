@@ -148,7 +148,7 @@
   requestAnimationFrame(frame);
 
   // Works offline once opened (and can be added to the home screen).
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(() => { /* offline support is optional */ });
   }
 })();
